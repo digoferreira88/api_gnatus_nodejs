@@ -34,7 +34,20 @@ const STATUS_LIST = [
   { value: 'ACORDO_JURIDICO',     label: 'Acordo Jurídico' },
   { value: 'TERCEIRIZADA',        label: 'Terceirizada' },
   { value: 'NEGATIVADO',          label: 'Negativado' },
-  { value: 'PERDA',               label: 'Perda' }
+  // Régua de cobrança (30/11/2026) — value cabe em varchar(20)
+  { value: 'AVISO_ATRASO',         label: 'Aviso de atraso' },
+  { value: 'AVISO_ATRASO_2',       label: '2º aviso de atraso' },
+  { value: 'COBRANCA_ATIVA',       label: 'Cobrança Ativa' },
+  { value: 'COMUNIC_NEGATIVACAO',  label: 'Comunicado de negativação' },
+  { value: 'NEGATIVACAO',          label: 'Negativação' },
+  { value: 'COBR_POS_NEGATIVACAO', label: 'Cobrança Pós Negativação' },
+  { value: 'NOTIF_PROTESTO',       label: 'Notificação de protesto' },
+  { value: 'ENVIO_PROTESTO',       label: 'Envio a Protesto' },
+  { value: 'COBR_POS_PROTESTO',    label: 'Cobrança Pós protesto' },
+  { value: 'NOTIF_BLOQ_SCANNER',   label: 'Notificação de Bloqueio Scanner/Papaya' },
+  { value: 'SUSPENSO_PORTAL',      label: 'Suspenso no Portal (Franquia)' },
+  { value: 'RETORNO_TERCEIRIZADA', label: 'Retorno formal da terceirizada' },
+  { value: 'PERDA',              label: 'Perda' }
 ];
 
 const STATUS_VALIDOS = STATUS_LIST.map((s) => s.value);
