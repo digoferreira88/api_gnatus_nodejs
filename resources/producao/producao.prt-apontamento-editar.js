@@ -8,6 +8,14 @@ const { PERM_GESTOR, usuarioId, registrarLog, erro } = require('./_prt');
 
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
+// Texto do 409 quando a correção bate num índice único: OP + produto já ativa, ou
+// (serviço, migration 157) a pessoa já tem o mesmo serviço em andamento.
+async function msgConflito(Pg, a) {
+  if (a.tipo !== 'servico') return 'Já existe outro apontamento ativo para esta OP + produto.';
+  const s = await Pg.connectAndQuery(`SELECT nome FROM tab_prod_prt_servico WHERE id = @id`, { id: a.servico_id });
+  return `Esta pessoa já tem ${s[0] ? s[0].nome : 'este serviço'} em andamento.`;
+}
+
 module.exports = (app) => ({
   verb: 'patch',
   route: '/prt/apontamento/:id',
@@ -39,7 +47,7 @@ module.exports = (app) => ({
             UPDATE tab_prod_prt_apontamento SET cancelado = false, cancelado_motivo = NULL, atualizado_por = @uid, atualizado_em = NOW()
              WHERE id = @id`, { id, uid });
         } catch (e) {
-          if (e.code === '23505') return res.status(409).json({ message: 'Já existe outro apontamento ativo para esta OP + produto.' });
+          if (e.code === '23505') return res.status(409).json({ message: await msgConflito(Pg, a) });
           throw e;
         }
         await registrarLog(Pg, id, 'editar', { cancelado: true }, { cancelado: false }, uid);
@@ -68,12 +76,18 @@ module.exports = (app) => ({
       if (!novo.inicio_em) return res.status(400).json({ message: 'Início é obrigatório.' });
       if (novo.fim_em && new Date(novo.fim_em) < new Date(novo.inicio_em)) return res.status(400).json({ message: 'Fim anterior ao início.' });
 
-      await Pg.connectAndQuery(`
-        UPDATE tab_prod_prt_apontamento
-           SET colaborador_id = @cid, inicio_em = @ini, fim_em = @fim, qt_produzida = @qt, observacao = @obs,
-               atualizado_por = @uid, atualizado_em = NOW()
-         WHERE id = @id`,
-      { id, cid: novo.colaborador_id, ini: novo.inicio_em, fim: novo.fim_em, qt: novo.qt_produzida, obs: novo.observacao, uid });
+      try {
+        await Pg.connectAndQuery(`
+          UPDATE tab_prod_prt_apontamento
+             SET colaborador_id = @cid, inicio_em = @ini, fim_em = @fim, qt_produzida = @qt, observacao = @obs,
+                 atualizado_por = @uid, atualizado_em = NOW()
+           WHERE id = @id`,
+        { id, cid: novo.colaborador_id, ini: novo.inicio_em, fim: novo.fim_em, qt: novo.qt_produzida, obs: novo.observacao, uid });
+      } catch (e) {
+        // reabrir (fim vazio) ou trocar a pessoa de um serviço que ela já tem aberto
+        if (e.code === '23505') return res.status(409).json({ message: await msgConflito(Pg, a) });
+        throw e;
+      }
       const antes = {
         colaborador_id: a.colaborador_id, inicio_em: a.inicio_em, fim_em: a.fim_em,
         qt_produzida: a.qt_produzida, observacao: a.observacao

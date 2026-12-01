@@ -1,6 +1,6 @@
-// GET /producao/prt/apontamentos?mes=&colaboradorId=&busca=&filtro=todos|andamento|encerrado|alerta|cancelado
+// GET /producao/prt/apontamentos?mes=&colaboradorId=&busca=&tipo=op|servico&filtro=todos|andamento|encerrado|alerta|cancelado
 // Lista de apontamentos (a aba MONITORAMENTO da planilha) com os campos calculados.
-// Perm 14005.
+// tipo vazio = OPs e serviços sem OP (migration 157). Perm 14005.
 
 const { P, PERM_GESTOR, carregarParam, carregarApontamentos, calcular, erro } = require('./_prt');
 
@@ -18,6 +18,7 @@ module.exports = (app) => ({
         mes: req.query.mes || null,
         colaboradorId: req.query.colaboradorId || null,
         busca: req.query.busca || null,
+        tipo: req.query.tipo || null,
         incluirCancelados: filtro === 'cancelado'
       }), param);
       if (filtro === 'andamento') linhas = linhas.filter((l) => l.calc.status === P.STATUS.ANDAMENTO);
