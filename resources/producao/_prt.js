@@ -17,13 +17,14 @@ async function carregarParam(Pg) {
   };
 }
 
-// Apontamentos (não cancelados por padrão) já com o tempo padrão unitário ATUAL do produto.
-// O padrão não é congelado na linha: corrigir um tempo errado no cadastro corrige o histórico
-// (é assim que a planilha se comporta).
+// Apontamentos (não cancelados por padrão) já com o tempo padrão unitário ATUAL do produto
+// (OP) ou do serviço (tipo 'servico', migration 157). O padrão não é congelado na linha:
+// corrigir um tempo errado no cadastro corrige o histórico (é assim que a planilha se comporta).
 async function carregarApontamentos(Pg, filtros = {}) {
   const cond = [];
   const params = {};
   if (!filtros.incluirCancelados) cond.push('NOT a.cancelado');
+  if (filtros.tipo === P.TIPO.OP || filtros.tipo === P.TIPO.SERVICO) { cond.push('a.tipo = @tipo'); params.tipo = filtros.tipo; }
   if (filtros.id) { cond.push('a.id = @id'); params.id = Number(filtros.id); }
   if (filtros.colaboradorId) { cond.push('a.colaborador_id = @cid'); params.cid = Number(filtros.colaboradorId); }
   if (filtros.mes && /^\d{4}-\d{2}$/.test(filtros.mes)) {
@@ -34,18 +35,23 @@ async function carregarApontamentos(Pg, filtros = {}) {
   if (filtros.desde) { cond.push('a.inicio_em >= @desde'); params.desde = filtros.desde; }
   if (filtros.somenteAbertos) cond.push('a.fim_em IS NULL AND a.inicio_em IS NOT NULL');
   if (filtros.busca) {
-    cond.push(`(a.op_protheus ILIKE @busca OR a.produto_codigo ILIKE @busca OR a.produto_descricao ILIKE @busca)`);
+    cond.push(`(a.op_protheus ILIKE @busca OR a.produto_codigo ILIKE @busca OR a.produto_descricao ILIKE @busca OR s.nome ILIKE @busca)`);
     params.busca = `%${String(filtros.busca).trim()}%`;
   }
   const rows = await Pg.connectAndQuery(`
-    SELECT a.id, a.op_filial, a.op_protheus, a.op_item, a.produto_codigo, a.produto_descricao,
+    SELECT a.id, a.tipo, a.op_filial, a.op_protheus, a.op_item, a.produto_codigo, a.produto_descricao,
+           a.servico_id, s.nome AS servico_nome, s.unidade AS servico_unidade,
            a.qt_op, a.qt_produzida, a.colaborador_id, c.nome AS colaborador_nome,
            a.inicio_em, a.fim_em, a.observacao, a.origem, a.cancelado, a.cancelado_motivo,
            a.criado_em, a.atualizado_em,
-           CASE WHEN t.produto_codigo IS NULL THEN NULL ELSE t.tempo_total_seg / t.qtde_base END AS tempo_unit_seg
+           CASE WHEN a.tipo = 'servico'
+                THEN CASE WHEN s.tempo_total_seg IS NULL THEN NULL ELSE s.tempo_total_seg / s.qtde_base END
+                ELSE CASE WHEN t.produto_codigo IS NULL THEN NULL ELSE t.tempo_total_seg / t.qtde_base END
+           END AS tempo_unit_seg
       FROM tab_prod_prt_apontamento a
       LEFT JOIN tab_prod_prt_colaborador c ON c.id = a.colaborador_id
       LEFT JOIN tab_prod_prt_tempo_padrao t ON t.produto_codigo = a.produto_codigo
+      LEFT JOIN tab_prod_prt_servico s ON s.id = a.servico_id
      ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
      ORDER BY a.inicio_em DESC NULLS LAST, a.id DESC`, params);
   return rows;
@@ -54,8 +60,9 @@ async function carregarApontamentos(Pg, filtros = {}) {
 function calcular(rows, param, agora = new Date()) {
   return rows.map((r) => {
     const a = {
-      id: r.id, op_filial: r.op_filial, op_protheus: r.op_protheus, op_item: r.op_item,
+      id: r.id, tipo: r.tipo || P.TIPO.OP, op_filial: r.op_filial, op_protheus: r.op_protheus, op_item: r.op_item,
       produto_codigo: r.produto_codigo, produto_descricao: r.produto_descricao,
+      servico_id: r.servico_id, servico_nome: r.servico_nome, servico_unidade: r.servico_unidade,
       qt_op: r.qt_op == null ? null : Number(r.qt_op),
       qt_produzida: r.qt_produzida == null ? null : Number(r.qt_produzida),
       colaborador_id: r.colaborador_id, colaborador_nome: r.colaborador_nome,
