@@ -169,3 +169,106 @@ test('mês de referência no fuso de Brasília', () => {
   assert.equal(P.mesDe(new Date('2026-04-01T01:00:00Z')), '2026-03'); // 22h do dia 31/03 em BRT
   assert.equal(P.mesDe(new Date('2026-04-01T04:00:00Z')), '2026-04');
 });
+
+// ── Serviços sem OP (embalagem etc.) — spec 2026-12-01-producao-servicos-sem-op-design.md ──
+
+const EMB = 180; // Embalagem: 3 min por caixa
+const SERV = (extra) => ({ tipo: 'servico', inicio_em: '2026-12-01T08:00:00Z', fim_em: '2026-12-01T10:00:00Z', colaborador_id: 1, ...extra });
+
+test('serviço com padrão: eficiência pela quantidade informada', () => {
+  const c = P.calcularApontamento(SERV({ qt_produzida: 40, tempo_unit_seg: EMB }), param);
+  assert.equal(c.tpad_seg, 2 * H);
+  assert.equal(c.eficiencia, 1);
+  assert.equal(c.resultado, P.RESULTADO.DENTRO);
+  assert.equal(c.valido, true);
+  assert.deepEqual(c.alertas, []);
+});
+
+test('serviço sem padrão: só horas, sem alerta', () => {
+  const c = P.calcularApontamento(SERV({ qt_produzida: 40, tempo_unit_seg: null }), param);
+  assert.equal(c.treal_seg, 2 * H);
+  assert.equal(c.resultado, P.RESULTADO.SEM_PADRAO);
+  assert.equal(c.valido, false);
+  assert.deepEqual(c.alertas, []);
+});
+
+test('serviço com padrão e sem quantidade: alerta e fora da eficiência (não usa qt_op)', () => {
+  const c = P.calcularApontamento(SERV({ qt_op: 50, qt_produzida: null, tempo_unit_seg: EMB }), param);
+  assert.equal(c.qtd, null);
+  assert.equal(c.eficiencia, null);
+  assert.equal(c.resultado, P.RESULTADO.SEM_QTD);
+  assert.equal(c.valido, false);
+  assert.ok(c.alertas.includes('QUANTIDADE NÃO INFORMADA'));
+});
+
+test('serviço acima de 200%: alerta de quantidade, continua válido; 200% exato não alerta', () => {
+  const alto = P.calcularApontamento(SERV({ qt_produzida: 100, tempo_unit_seg: EMB }), param); // 5h em 2h
+  assert.equal(alto.eficiencia, 2.5);
+  assert.equal(alto.valido, true);
+  assert.ok(alto.alertas.includes('EFICIÊNCIA ACIMA DE 200% — confira a quantidade'));
+  const limite = P.calcularApontamento(SERV({ qt_produzida: 80, tempo_unit_seg: EMB }), param); // 4h em 2h
+  assert.deepEqual(limite.alertas, []);
+});
+
+test('OP acima de 200% não ganha o alerta de quantidade (só serviço)', () => {
+  const c = P.calcularApontamento({
+    inicio_em: '2026-12-01T08:00:00Z', fim_em: '2026-12-01T09:00:00Z', qt_op: 10, tempo_unit_seg: 1080, colaborador_id: 1
+  }, param);
+  assert.equal(c.eficiencia, 3);
+  assert.deepEqual(c.alertas, []);
+});
+
+test('serviço em andamento: só tempo decorrido, sem situação', () => {
+  const c = P.calcularApontamento(SERV({ fim_em: null, tempo_unit_seg: EMB }), param, new Date('2026-12-01T09:00:00Z'));
+  assert.equal(c.status, P.STATUS.ANDAMENTO);
+  assert.equal(c.decorrido_seg, H);
+  assert.equal(c.situacao, null);
+  assert.equal(c.pct_consumido, null);
+});
+
+test('painel: serviço fora dos KPIs e da posição do ranking, com colunas e card próprios', () => {
+  const mk = (id, colab, horas, extra) => {
+    const a = { id, colaborador_id: colab, inicio_em: '2026-12-01T08:00:00Z',
+      fim_em: new Date(Date.parse('2026-12-01T08:00:00Z') + horas * H * 1000).toISOString(), ...extra };
+    return { ...a, calc: P.calcularApontamento(a, param) };
+  };
+  const op = { tipo: 'op', produto_codigo: '006188', produto_descricao: 'KIT', qt_op: 10, tempo_unit_seg: (2 * H) / 10 };
+  const emb = { tipo: 'servico', servico_id: 1, servico_nome: 'EMBALAGEM', servico_unidade: 'caixas', tempo_unit_seg: EMB };
+  const limp = { tipo: 'servico', servico_id: 2, servico_nome: 'LIMPEZA', servico_unidade: 'bancadas', tempo_unit_seg: null };
+  const linhas = [
+    mk(1, 1, 2, op),                          // Ana: OP eficiência 1
+    mk(2, 1, 2, { ...emb, qt_produzida: 20 }), // Ana: 1h de padrão em 2h → 0,5
+    mk(3, 2, 3, limp),                        // Bia: só limpeza, sem padrão
+    { id: 4, colaborador_id: 2, ...emb, inicio_em: '2026-12-01T08:00:00Z', calc: { status: P.STATUS.ANDAMENTO } }
+  ];
+  const p = P.montarPainel(linhas, [{ id: 1, nome: 'ANA' }, { id: 2, nome: 'BIA' }], param);
+  assert.equal(p.kpis.total_ops, 1);
+  assert.equal(p.kpis.em_andamento, 0);
+  assert.equal(p.kpis.eficiencia_tipica, 1);
+  assert.deepEqual(p.ranking.map((r) => r.nome), ['ANA', 'BIA']);
+  assert.equal(p.ranking[0].ops, 1);
+  assert.equal(p.ranking[0].servicos, 1);
+  assert.equal(p.ranking[0].horas_servico, 2);
+  assert.equal(p.ranking[0].eficiencia_servico, 0.5);
+  assert.equal(p.ranking[1].ops, 0);
+  assert.equal(p.ranking[1].eficiencia, null);
+  assert.equal(p.ranking[1].horas_servico, 3);
+  assert.equal(p.ranking[1].eficiencia_servico, null);
+  assert.equal(p.produtos.length, 1);
+  assert.deepEqual(p.servicos.map((s) => s.servico_nome), ['LIMPEZA', 'EMBALAGEM']);
+  assert.equal(p.servicos[0].eficiencia, null);
+  assert.ok(Math.abs(p.servicos[0].pct_total - 3 / 7) < 1e-9);
+  assert.equal(p.servicos[1].qtd, 20);
+  assert.equal(p.servicos[1].unidade, 'caixas');
+  assert.equal(p.servicos[1].eficiencia, 0.5);
+  assert.equal(p.andamento.length, 1);
+});
+
+test('série mensal ignora serviços', () => {
+  const a = { tipo: 'op', inicio_em: '2026-12-01T08:00:00Z', fim_em: '2026-12-01T10:00:00Z', qt_op: 10, tempo_unit_seg: 720, colaborador_id: 1 };
+  const s = SERV({ qt_produzida: 20, tempo_unit_seg: EMB });
+  const linhas = [a, s].map((x) => ({ ...x, calc: P.calcularApontamento(x, param) }));
+  const serie = P.serieMensal(linhas, 1, new Date('2026-12-15T12:00:00Z'));
+  assert.equal(serie[0].ops, 1);
+  assert.equal(serie[0].qtd, 10);
+});
