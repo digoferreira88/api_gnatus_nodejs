@@ -245,6 +245,7 @@ test('painel: serviço fora dos KPIs e da posição do ranking, com colunas e ca
   assert.equal(p.kpis.total_ops, 1);
   assert.equal(p.kpis.em_andamento, 0);
   assert.equal(p.kpis.eficiencia_tipica, 1);
+  assert.equal(p.kpis.pct_conclusao, 1); // 1 OP encerrada de 1 OP: serviço não entra no denominador
   assert.deepEqual(p.ranking.map((r) => r.nome), ['ANA', 'BIA']);
   assert.equal(p.ranking[0].ops, 1);
   assert.equal(p.ranking[0].servicos, 1);

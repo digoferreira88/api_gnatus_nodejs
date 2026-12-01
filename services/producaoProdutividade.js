@@ -150,7 +150,7 @@ function montarPainel(linhas, equipe = [], param = PARAM_PADRAO) {
     total_ops: ops.length,
     encerradas: enc.length,
     em_andamento: ops.filter((l) => l.calc.status === STATUS.ANDAMENTO).length,
-    pct_conclusao: linhas.length ? enc.length / linhas.length : null,
+    pct_conclusao: ops.length ? enc.length / ops.length : null,
     eficiencia_tipica: mediana(validas.map((l) => l.calc.eficiencia)),
     com_padrao: validas.length,
     no_padrao: validas.filter((l) => noPadraoOuMelhor(l.calc.resultado)).length,
