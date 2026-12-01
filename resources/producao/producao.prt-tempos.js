@@ -21,7 +21,8 @@ module.exports = (app) => ({
           LEFT JOIN tab_intranet_usr u ON u.id = t.atualizado_por
          ORDER BY t.produto_descricao, t.produto_codigo`, {});
       const param = await carregarParam(Pg);
-      const linhas = calcular(await carregarApontamentos(Pg, {}), param);
+      // Só OP: serviço (migration 157) não tem produto e tem cadastro próprio (/prt/servicos).
+      const linhas = calcular(await carregarApontamentos(Pg, { tipo: P.TIPO.OP }), param);
       const porProd = new Map();
       for (const l of linhas) {
         if (!porProd.has(l.produto_codigo)) porProd.set(l.produto_codigo, { ops: 0, efs: [], descricao: l.produto_descricao });
