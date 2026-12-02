@@ -219,7 +219,7 @@ A tela mostra a classe antes e depois e, se for o caso:
 
 ### Como corrigir uma inspeção que eu lancei
 
-Abra a inspeção → **Editar** → corrija → **Motivo da alteração** → **Salvar alteração**. Tudo fica na trilha.
+Abra a inspeção → **Editar** → corrija → **Motivo da alteração** → **Salvar alteração**. Tudo fica na trilha, e o motivo aparece no próprio relatório (quadro **Motivos das alterações**) e na impressão individual.
 - Inspeções de outras pessoas, só a Qualidade altera.
 - Anexo enviado por engano pode ser excluído por quem enviou nas primeiras 24 h; depois, só a Qualidade.
 
