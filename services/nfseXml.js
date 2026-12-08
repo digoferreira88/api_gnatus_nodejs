@@ -50,10 +50,21 @@ function ibgeMunicipio(uf, codMun) {
 }
 
 // dhEmi no formato ISO com offset -03:00 (horário de Brasília, sem horário de verão).
-function dhEmiAgora() {
-  const d = new Date(Date.now() - 3 * 3600 * 1000);   // desloca p/ -03:00 e formata como UTC
+// `atrasoS` = folga para trás: o Sefin Nacional recusa dhEmi posterior à hora DELE
+// (E0008) e o relógio dele andou atrasado (−3 a −5 s em dez/2026) enquanto o da VPS
+// está certo (NTP). A folga não deixa o dhEmi voltar para o dia anterior (dCompet).
+function dhEmiAgora(atrasoS = 0) {
+  const agoraBrt = Date.now() - 3 * 3600 * 1000;      // desloca p/ -03:00 e formata como UTC
+  const inicioDia = Math.floor(agoraBrt / 86400000) * 86400000;
+  const d = new Date(Math.max(agoraBrt - atrasoS * 1000, inicioDia));
   return d.toISOString().replace(/\.\d{3}Z$/, '-03:00');
 }
+const DHEMI_ATRASO_PADRAO_S = 60;
+const atrasoDhEmi = (cfg) => {
+  const n = Number(cfg.dhEmiAtrasoS);
+  return cfg.dhEmiAtrasoS != null && cfg.dhEmiAtrasoS !== '' && Number.isFinite(n) && n >= 0
+    ? n : DHEMI_ATRASO_PADRAO_S;
+};
 
 // dCompet precisa ser DATA COMPLETA (YYYY-MM-DD) — a RLZ rejeita YYYY-MM (29/07/2026).
 // Aceita já-completa; YYYY-MM vira dia 01; vazio → hoje.
@@ -219,7 +230,7 @@ function montarDps(nota, cfg) {
   const inf =
     `<infDPS Id="${id}">` +
       `<tpAmb>${tpAmb}</tpAmb>` +
-      `<dhEmi>${dhEmiAgora()}</dhEmi>` +
+      `<dhEmi>${dhEmiAgora(atrasoDhEmi(cfg))}</dhEmi>` +       // com folga — ver dhEmiAgora (E0008)
       `<verAplic>${esc(cfg.verAplic || '1.00')}</verAplic>` +  // versão do APLICATIVO emissor (não do leiaute)
       `<serie>${esc(serie)}</serie>` +
       `<nDPS>${soDig(nota.rps.numero).replace(/^0+/, '') || '0'}</nDPS>` +   // sem zeros à esquerda (TSNumDPS)

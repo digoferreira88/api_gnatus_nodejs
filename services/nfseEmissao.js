@@ -87,6 +87,9 @@ function config() {
       // do de-para; federal (PIS 0,65 + COFINS 3,00) e estadual são os do Emissor Web.
       pTotTribFed: Number(process.env.NFSE_PTOTTRIB_FED ?? 4.65),
       pTotTribEst: Number(process.env.NFSE_PTOTTRIB_EST ?? 0),
+      // Folga (s) do dhEmi para trás: o Sefin recusa dhEmi à frente do relógio dele
+      // (E0008, relógio do Sefin atrasado em dez/2026). Vazio = 60 s (padrão do nfseXml).
+      dhEmiAtrasoS: process.env.NFSE_DHEMI_ATRASO_S,
       // 🔶 Reforma Tributária (IBS/CBS) — grupo novo exigido por Barretos desde
       // 03/08/2026. Gated por env (default OFF) até validar ordem/versão do XSD
       // na Produção Restrita. Ligar com NFSE_IBSCBS=1 só p/ testar na restrita.
