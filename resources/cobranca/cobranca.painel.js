@@ -215,15 +215,17 @@ module.exports = (app) => ({
       if (filtrados.length > 0) {
         try {
           const stTitRows = await Pg.connectAndQuery(
-            `SELECT cliente_cod AS cod, cliente_loja AS loja, titulo_prefixo AS prefixo,
-                    titulo_num AS numero, titulo_parcela AS parcela, titulo_tipo AS tipo,
-                    status AS status, observacao AS observacao, dt_atualizacao AS dt_atualizacao
-               FROM tab_cobranca_status_titulo`,
+            `SELECT s.cliente_cod AS cod, s.cliente_loja AS loja, s.titulo_prefixo AS prefixo,
+                    s.titulo_num AS numero, s.titulo_parcela AS parcela, s.titulo_tipo AS tipo,
+                    s.status AS status, s.observacao AS observacao, s.dt_atualizacao AS dt_atualizacao,
+                    u.NOME AS user_nome
+               FROM tab_cobranca_status_titulo s
+               LEFT JOIN tab_intranet_usr u ON u.ID = s.id_user`,
             {}
           );
           stTitRows.forEach(r => subStatusMap.set(
             keyTit(r.cod, r.loja, r.prefixo, r.numero, r.parcela, r.tipo),
-            { status: trim(r.status), observacao: r.observacao || '', dt: r.dt_atualizacao }
+            { status: trim(r.status), observacao: r.observacao || '', dt: r.dt_atualizacao, userNome: trim(r.user_nome) }
           ));
         } catch (e) {
           console.warn('Cobrança painel: falha ao carregar sub-status dos títulos — seguindo sem.', e.message);
@@ -235,6 +237,7 @@ module.exports = (app) => ({
         t.subStatusLabel = st ? (LABELS[st.status] || st.status) : '';
         t.subStatusObs = st ? st.observacao : '';
         t.subStatusDt = st ? st.dt : null;
+        t.subStatusUser = st ? st.userNome : ''; // quem fez a última alteração
       });
 
       // Status disponíveis (contados por CLIENTE, não por título) para popular o
