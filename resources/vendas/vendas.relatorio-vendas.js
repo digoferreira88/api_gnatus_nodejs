@@ -85,7 +85,7 @@ module.exports = (app) => ({
         RTRIM(SC5.C5_VEND1) AS C5_VEND1,
         RTRIM(SC5.C5_VEND2) AS C5_VEND2,
         RTRIM(SC5.C5_VEND3) AS C5_VEND3,
-        RTRIM(SC5.C5_VEND4) AS C5_VEND4,
+        RTRIM(SC5.C5_XVEND4) AS C5_XVEND4,
         TP6.total AS TOTAL_PEDIDO,
         TP2.total AS FATURADO,
         CAST(ISNULL(PR.PAGO, 0)  AS DECIMAL(15,2)) AS PAGO,
@@ -269,8 +269,9 @@ module.exports = (app) => ({
           telefone: trim(r.A1_TEL),
           dddCel: trim(r.A1_DDDCEL),
           fax: trim(r.A1_FAX),
-          // Vendedor 4 do pedido (C5_VEND4) — só o código.
-          codVendedor4: trim(r.C5_VEND4)
+          // Vendedor 4 do pedido = C5_XVEND4 (campo customizado). NÃO é o C5_VEND4
+          // padrão, que tem o mesmo título no SX3 mas está vazio em toda a SC5.
+          codVendedor4: trim(r.C5_XVEND4)
         };
       });
 

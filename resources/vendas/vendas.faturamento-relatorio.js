@@ -52,7 +52,7 @@ module.exports = (app) => ({
     const sql = `
       SELECT
         SC5.C5_ZTIPO, SC5.C5_ZFATPAR, SC5.C5_FORMAPG, SC5.C5_EMISSAO,
-        RTRIM(SC5.C5_VEND4) AS C5_VEND4,
+        RTRIM(SC5.C5_XVEND4) AS C5_XVEND4,
         SC6.C6_ENTREG, SF2.F2_VALBRUT, RTRIM(SF2.F2_MENNOTA) AS F2_MENNOTA,
         SD2.D2_FILIAL, SD2.D2_EMISSAO, RTRIM(SD2.D2_DOC) AS D2_DOC,
         RTRIM(SD2.D2_PEDIDO) AS D2_PEDIDO, RTRIM(SD2.D2_CLIENTE) AS D2_CLIENTE,
@@ -308,8 +308,9 @@ module.exports = (app) => ({
           statusPedido: trim(r.STATUS_PEDIDO),
           // Informações Adicionais da NF (Dados Adicionais do DANFE) — F2_MENNOTA.
           infoAdicional: trim(r.F2_MENNOTA),
-          // Vendedor 4 do pedido (C5_VEND4) — só o código.
-          codVendedor4: trim(r.C5_VEND4)
+          // Vendedor 4 do pedido = C5_XVEND4 (campo customizado). NÃO é o C5_VEND4
+          // padrão, que tem o mesmo título no SX3 mas está vazio em toda a SC5.
+          codVendedor4: trim(r.C5_XVEND4)
         };
       });
 
