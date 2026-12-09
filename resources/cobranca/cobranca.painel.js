@@ -1,6 +1,7 @@
 // Painel de cobrança: títulos em atraso (D+N) agregados por cliente.
 // Exclui E1_TIPO IN ('RA','NCC') — adiantamentos e créditos do cliente
 // não são títulos a cobrar.
+const { LABELS } = require('../../services/cobrancaStatus');
 const trim = (v) => String(v || '').trim();
 const toNumber = (v) => Number(v || 0);
 
@@ -204,6 +205,36 @@ module.exports = (app) => ({
       filtrados.forEach(t => {
         const st = statusMap.get(`${t.clienteCod}|${t.clienteLoja}`);
         t.statusCobranca = st ? st.status : '';
+      });
+
+      // Sub-status POR TÍTULO (tab_cobranca_status_titulo, definido no Cliente
+      // 360°) — vai para o export "Por título": status, data da última alteração
+      // e observação. Sem herança do cliente: título sem linha = sem sub-status.
+      const keyTit = (cod, loja, p, n, pa, ti) => [cod, loja, p, n, pa, ti].map(trim).join('|');
+      const subStatusMap = new Map();
+      if (filtrados.length > 0) {
+        try {
+          const stTitRows = await Pg.connectAndQuery(
+            `SELECT cliente_cod AS cod, cliente_loja AS loja, titulo_prefixo AS prefixo,
+                    titulo_num AS numero, titulo_parcela AS parcela, titulo_tipo AS tipo,
+                    status AS status, observacao AS observacao, dt_atualizacao AS dt_atualizacao
+               FROM tab_cobranca_status_titulo`,
+            {}
+          );
+          stTitRows.forEach(r => subStatusMap.set(
+            keyTit(r.cod, r.loja, r.prefixo, r.numero, r.parcela, r.tipo),
+            { status: trim(r.status), observacao: r.observacao || '', dt: r.dt_atualizacao }
+          ));
+        } catch (e) {
+          console.warn('Cobrança painel: falha ao carregar sub-status dos títulos — seguindo sem.', e.message);
+        }
+      }
+      filtrados.forEach(t => {
+        const st = subStatusMap.get(keyTit(t.clienteCod, t.clienteLoja, t.prefixo, t.numero, t.parcela, t.tipo));
+        t.subStatus = st ? st.status : '';
+        t.subStatusLabel = st ? (LABELS[st.status] || st.status) : '';
+        t.subStatusObs = st ? st.observacao : '';
+        t.subStatusDt = st ? st.dt : null;
       });
 
       // Status disponíveis (contados por CLIENTE, não por título) para popular o
