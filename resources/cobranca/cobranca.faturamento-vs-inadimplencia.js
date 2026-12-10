@@ -7,7 +7,8 @@
 //
 // TRES VISOES (?visao=):
 //  - carteira (PADRAO da tela desde 30/09): POSICAO DE HOJE. Base = tudo que a
-//    empresa tem a receber (SE1 saldo>0, titulos de venda), numerador = a parte
+//    empresa tem a receber (SE1 saldo>0 — desde 10/12/2026 o MESMO universo do
+//    Contas a Receber: qualquer filial/tipo/natureza, RA/NCC inclusos), numerador = a parte
 //    dessa carteira que esta VENCIDA (a partir de 1 dia, sem teto). E a pergunta que
 //    o financeiro faz: "de tudo que tenho a receber, quanto esta vencido?".
 //    Os checkboxes desta visao EXCLUEM faixas (?excluir1a29 / ?excluir360mais) —
@@ -113,7 +114,17 @@ module.exports = (app) => ({
       : (porVenc
         ? `se1.E1_VENCREA BETWEEN @ini AND (CASE WHEN ${HOJE_SQL} < @fim THEN ${HOJE_SQL} ELSE @fim END)`
         : 'se1.E1_EMISSAO BETWEEN @ini AND @fim');
-    const ESCOPO  = (porVenc || porCart) ? `AND RTRIM(se1.E1_NATUREZ) IN ('10101','10201')` : '';
+    // Universo da POSICAO DA CARTEIRA = o mesmo dos KPIs do Contas a Receber
+    // (Financeiro, financeiro.contas-receber.js): todo titulo da SE1 com saldo, de
+    // qualquer filial, tipo (inclusive RA/NCC) e natureza. Decisao do usuario em
+    // 10/12/2026: o "vencido" das duas telas tem que bater (antes a carteira so via
+    // filial 01, sem RA/NCC, natureza de venda — R$ 7,4 mi a menos de vencido).
+    // As visoes por vencimento e por emissao continuam: filial 01, sem RA/NCC e,
+    // por vencimento, so natureza de venda (la a base inclui titulos PAGOS, e sem o
+    // corte entram ~R$ 40 mi de operacoes com bancos quitadas no mesmo dia).
+    const FILIAL_COND = porCart ? '' : `AND se1.E1_FILIAL = '01'`;
+    const TIPO_COND   = porCart ? '' : `AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')`;
+    const ESCOPO  = porVenc ? `AND RTRIM(se1.E1_NATUREZ) IN ('10101','10201')` : '';
     // Base do %: saldo em aberto (safra) x valor original que venceu (vencimento).
     const BASE    = porVenc ? 'se1.E1_VALOR' : 'se1.E1_SALDO';
     // Na safra o universo ja e so saldo>0; por vencimento entram tambem os pagos.
@@ -216,8 +227,8 @@ module.exports = (app) => ({
             ${fi.inadJoins}
             CROSS JOIN (VALUES ${refs.map(r => `('${r}')`).join(',')}) AS d(ref)
            WHERE se1.D_E_L_E_T_ <> '*'
-             AND se1.E1_FILIAL = '01'
-             AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
+             ${FILIAL_COND}
+             ${TIPO_COND}
              ${ESCOPO}
              ${fi.inadWhere}
              ${fe.se1Sql('se1')}
@@ -344,10 +355,11 @@ module.exports = (app) => ({
         const fRows = await Protheus.connectAndQuery(`
           SELECT RTRIM(se1.E1_FORMAPG) cod, COUNT(*) qtd, SUM(${BASE}) saldo
             FROM SE1010 se1 WITH (NOLOCK)
-           WHERE se1.D_E_L_E_T_ <> '*' AND se1.E1_FILIAL = '01'
+           WHERE se1.D_E_L_E_T_ <> '*'
+             ${FILIAL_COND}
              ${SO_ABERTOS}
              AND ${PERIODO}
-             AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
+             ${TIPO_COND}
              ${ESCOPO}
              ${fe.se1Sql('se1')}
            GROUP BY RTRIM(se1.E1_FORMAPG)
@@ -377,10 +389,11 @@ module.exports = (app) => ({
           LEFT JOIN SA1010 sa1 WITH (NOLOCK)
             ON sa1.A1_COD = se1.E1_CLIENTE AND sa1.A1_LOJA = se1.E1_LOJA AND sa1.D_E_L_E_T_ <> '*'
           ${joinSc5Inad}
-         WHERE se1.D_E_L_E_T_ <> '*' AND se1.E1_FILIAL = '01'
+         WHERE se1.D_E_L_E_T_ <> '*'
+           ${FILIAL_COND}
            AND se1.E1_SALDO > 0 AND ${INAD_COND}
            AND ${PERIODO}
-           AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
+           ${TIPO_COND}
            ${ESCOPO}
            ${condBuInad}
            ${condForma}
@@ -402,10 +415,11 @@ module.exports = (app) => ({
         SELECT ${FAIXA_CASE} faixa, SUM(se1.E1_SALDO) saldo, COUNT(*) qtd
           FROM SE1010 se1 WITH (NOLOCK)
           ${joinSc5Inad}
-         WHERE se1.D_E_L_E_T_ <> '*' AND se1.E1_FILIAL = '01'
+         WHERE se1.D_E_L_E_T_ <> '*'
+           ${FILIAL_COND}
            AND se1.E1_SALDO > 0 AND ${INAD_COND}
            AND ${PERIODO}
-           AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
+           ${TIPO_COND}
            ${ESCOPO}
            ${condBuInad}
            ${condForma}
@@ -435,10 +449,11 @@ module.exports = (app) => ({
             LEFT JOIN SX5010 bu_sx5 WITH (NOLOCK)
               ON bu_sx5.X5_FILIAL = '  ' AND bu_sx5.X5_TABELA = 'Z1'
              AND RTRIM(bu_sx5.X5_CHAVE) = RTRIM(sc5.C5_ZTIPO) AND bu_sx5.D_E_L_E_T_ <> '*'
-           WHERE se1.D_E_L_E_T_ <> '*' AND se1.E1_FILIAL = '01'
+           WHERE se1.D_E_L_E_T_ <> '*'
+             ${FILIAL_COND}
              AND se1.E1_SALDO > 0 AND ${INAD_COND}
              AND ${PERIODO}
-             AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
+             ${TIPO_COND}
              ${ESCOPO}
              ${condBuInad}
              ${condForma}
