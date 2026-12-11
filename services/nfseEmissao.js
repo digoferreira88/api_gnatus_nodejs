@@ -11,16 +11,26 @@
 //
 // Config (.env): NFSE_AMBIENTE (homologacao=restrita | producao), NFSE_IM,
 // NFSE_CMUN, NFSE_OPSIMPNAC, NFSE_REGESPTRIB, NFSE_SERIE_DPS, NFSE_SERIE_DPS_MAP.
+// Tributos no DPS (fiscal, 10/12/2026): NFSE_IBSCBS (padrão ligado; 0 desliga),
+// NFSE_PISCOFINS (padrão ligado; 0 desliga), NFSE_PISCOFINS_CST (01), NFSE_PIS_ALIQ (0.65),
+// NFSE_COFINS_ALIQ (3), NFSE_PISCOFINS_TPRET (0), NFSE_PTOTTRIB_FED (6.15), NFSE_NBS (0 desliga).
 // CNPJ vem do cert.
 
 const { buscarNotaServico } = require('./nfseProtheus');
-const { montarDps } = require('./nfseXml');
+const { montarDps, ibgeMunicipio } = require('./nfseXml');
 const { assinarXml, carregarCertificado } = require('./nfseAssinatura');
 const { emitirDps, consultarDps, consultarNfse, ambiente } = require('./nfseBarretos');
 const { gravarAposEmissao } = require('./nfseWriteback');
 
 const soDig = (v) => String(v == null ? '' : v).replace(/\D/g, '');
 const trim = (v) => String(v == null ? '' : v).trim();
+// Env com número: vazio/inválido = padrão (Number('') daria 0 e zeraria uma alíquota).
+const numEnv = (nome, padrao) => {
+  const s = trim(process.env[nome]).replace(',', '.');
+  const n = Number(s);
+  return s !== '' && Number.isFinite(n) ? n : padrao;
+};
+const desligado = (v) => /^(0|false|off|nao|não)$/i.test(trim(v));
 
 // Clientes com emissão de NFS-e SUSPENSA momentaneamente (ex.: cadastro pendente
 // na prefeitura). Env NFSE_CLIENTES_EXCLUIDOS = CSV de "codigo" ou "codigo|loja".
@@ -56,7 +66,9 @@ function depara() {
         aliqIss: (r.aliqIss == null || r.aliqIss === '') ? undefined : Number(r.aliqIss),  // 0 = não incidência de ISS
         // Tributação do ISS explícita (sobrepõe a regra da alíquota 0). Royalties 010675/010773
         // = 2 (Imunidade) + tpImunidade 1, definido pelo fiscal em 19/11/2026.
-        tribIssqn: soDig(r.tribIssqn), tpImunidade: soDig(r.tpImunidade)
+        tribIssqn: soDig(r.tribIssqn), tpImunidade: soDig(r.tpImunidade),
+        // CST do PIS/COFINS só quando o produto foge do padrão (NFSE_PISCOFINS_CST, 01).
+        cstPisCofins: soDig(r.cstPisCofins)
       };
     }
   } catch (e) { console.warn('nfseEmissao: de-para indisponível:', e.message); }
@@ -84,16 +96,29 @@ function config() {
       serieDps: trim(process.env.NFSE_SERIE_DPS || '1'),
       tpAmb: amb === 'producao' ? 1 : 2,
       // Total aproximado dos tributos (Lei 12.741) em % — o municipal sai da alíquota do ISS
-      // do de-para; federal (PIS 0,65 + COFINS 3,00) e estadual são os do Emissor Web.
-      pTotTribFed: Number(process.env.NFSE_PTOTTRIB_FED ?? 4.65),
-      pTotTribEst: Number(process.env.NFSE_PTOTTRIB_EST ?? 0),
+      // do de-para; federal 6,15 = PIS 0,65 + COFINS 3,00 + CSLL 1,00 + IR 1,50 (fiscal,
+      // 10/12/2026; era 4,65) e estadual 0.
+      pTotTribFed: numEnv('NFSE_PTOTTRIB_FED', 6.15),
+      pTotTribEst: numEnv('NFSE_PTOTTRIB_EST', 0),
+      // PIS/COFINS no DPS (tribFed/piscofins), como o portal: CST 01 (alíquota básica), base =
+      // valor do serviço, 0,65% e 3,00%, tipo de retenção 0 (não retidos). Fiscal, 10/12/2026;
+      // CST 01 confirmado em 11/12 (a planilha dizia 00 por engano), royalties inclusive (a
+      // imunidade é só do ISS). Retenção por cliente: levantamento do fiscal pendente.
+      // NFSE_PISCOFINS=0 desliga (não manda o grupo). O de-para pode trocar o CST por produto
+      // (campo cstPisCofins).
+      pisCofins: desligado(process.env.NFSE_PISCOFINS) ? null : {
+        cst: trim(process.env.NFSE_PISCOFINS_CST) || '01',
+        aliqPis: numEnv('NFSE_PIS_ALIQ', 0.65),
+        aliqCofins: numEnv('NFSE_COFINS_ALIQ', 3),
+        tpRet: trim(process.env.NFSE_PISCOFINS_TPRET) || '0'
+      },
       // Folga (s) do dhEmi para trás: o Sefin recusa dhEmi à frente do relógio dele
       // (E0008, relógio do Sefin atrasado em dez/2026). Vazio = 60 s (padrão do nfseXml).
       dhEmiAtrasoS: process.env.NFSE_DHEMI_ATRASO_S,
-      // 🔶 Reforma Tributária (IBS/CBS) — grupo novo exigido por Barretos desde
-      // 03/08/2026. Gated por env (default OFF) até validar ordem/versão do XSD
-      // na Produção Restrita. Ligar com NFSE_IBSCBS=1 só p/ testar na restrita.
-      ibsCbs: /^(1|true|sim|on)$/i.test(String(process.env.NFSE_IBSCBS || '')),
+      // 🔶 Reforma Tributária (IBS/CBS): CST 000 / cClassTrib 000001 / cIndOp do de-para,
+      // DPS na versão 1.01 (ordem conferida no XSD oficial em 10/12/2026). Pedido do fiscal
+      // em 10/12/2026. LIGADO por padrão; NFSE_IBSCBS=0 desliga (volta ao DPS 1.00 sem o grupo).
+      ibsCbs: !desligado(process.env.NFSE_IBSCBS),
       versaoLeiaute: trim(process.env.NFSE_VERSAO_LEIAUTE || '')   // override manual; vazio = auto
     }
   };
@@ -148,7 +173,11 @@ const CTRIBMUN_BARRETOS = {
   '172301': '172',   // 3%  (a de-para do fiscal diz 5% p/ o 012088; vale a do município)
   '110401': '110',   // 3% — armazenagem
   '172201': '172',   // 5% — cobrança (OMNI)
-  '100202': '100'    // 5% — corretagem (OMNI)
+  '100202': '100',   // 5% — corretagem (OMNI)
+  // 5% — franquia (012736 tráfego pago, 012737 outras taxas). Fonte: planilha do fiscal de
+  // 10/12/2026 (coluna "código complementar municipal" = 17.08.01.170, mesma coluna que bate
+  // com os 9 acima). NÃO conferido no ADN (sem acesso nesta data): se vier E0312, é aqui.
+  '170801': '170'
 };
 function cTribMunDe(ctribnac) {
   if (/^(0|false|off|nao|não)$/i.test(trim(process.env.NFSE_CTRIBMUN))) return { cTribMun: '', desligado: true };
@@ -170,7 +199,7 @@ function resolverCtribNac(nota) {
   const produto = trim(principal.codigo);
   const dp = depara()[produto] || {};
   const ctribnac = soDig(principal.itemListaServico) || dp.cTribNac || '';  // 1) B1_CODISS  2) de-para
-  return { ctribnac, cIndOp: dp.cIndOp || '', nbs: dp.nbs || '', aliqIss: dp.aliqIss, tribIssqn: dp.tribIssqn || '', tpImunidade: dp.tpImunidade || '', produto };
+  return { ctribnac, cIndOp: dp.cIndOp || '', nbs: dp.nbs || '', aliqIss: dp.aliqIss, tribIssqn: dp.tribIssqn || '', tpImunidade: dp.tpImunidade || '', cstPisCofins: dp.cstPisCofins || '', produto };
 }
 
 // A NFS-e recuperada é desta nota? Confere tomador (CNPJ/CPF) e valor do serviço no XML.
@@ -239,6 +268,23 @@ async function finalizar(Pg, id, f) {
   return rows[0];
 }
 
+// Pendências do cadastro do tomador (SA1) que fazem o Sefin recusar a DPS inteira com
+// E1235 "Falha no esquema XML do DF-e" — mensagem que não diz ao fiscal o que corrigir.
+// Caso real: 4/000175 (09/12/2026), cliente 000004/01 sem A1_CGC e sem A1_CEP. Só barra
+// o que o XSD recusa de qualquer jeito (CPF 11 / CNPJ 14, CEP 8, município IBGE).
+function pendenciasTomador(t) {
+  const tom = t || {};
+  const p = [];
+  const doc = soDig(tom.cpfCnpj);
+  if (!doc) p.push('sem CPF/CNPJ');
+  else if (doc.length !== 11 && doc.length !== 14) p.push(`CPF/CNPJ inválido (${doc.length} dígitos)`);
+  const cep = soDig(tom.cep);
+  if (!cep) p.push('sem CEP');
+  else if (cep.length !== 8) p.push(`CEP inválido (${cep.length} dígitos)`);
+  if (!(tom.codMunicipioIbge || ibgeMunicipio(tom.uf, tom.codMunicipio))) p.push('sem município (A1_COD_MUN/A1_EST)');
+  return p;
+}
+
 // Emite (ou devolve a emissão já feita) da nota {serie, doc, cliente, loja}.
 async function emitirNota(app, { serie = 'C', doc, cliente, loja, user, observacao }) {
   const { Pg, Protheus } = app.services;
@@ -290,11 +336,17 @@ async function emitirNota(app, { serie = 'C', doc, cliente, loja, user, observac
     const obs = trim(observacao).slice(0, 500);
     if (obs) nota.discriminacao = (trim(nota.discriminacao) + ' | Obs.: ' + obs).slice(0, 2000);   // xDescServ: até 2000
 
-    const { ctribnac, cIndOp, nbs, aliqIss, tribIssqn, tpImunidade, produto } = resolverCtribNac(nota);
+    const { ctribnac, cIndOp, nbs, aliqIss, tribIssqn, tpImunidade, cstPisCofins, produto } = resolverCtribNac(nota);
     const dados = {
       cliente_nome: trim(nota.tomador && nota.tomador.razaoSocial).slice(0, 200),
       valor: nota.valorServicos, discriminacao: trim(nota.discriminacao).slice(0, 4000), ctribnac
     };
+    const pend = pendenciasTomador(nota.tomador);
+    if (pend.length) {
+      await finalizar(Pg, id, { ...dados, status: 'ERRO', erros: [{ Codigo: 'CADASTRO_CLIENTE', Descricao: `Cadastro do cliente ${k.cliente}/${k.loja} incompleto no Protheus: ${pend.join(', ')}. Corrija o cadastro (SA1) e emita de novo — não precisa refaturar.` }] });
+      return { ok: false, erro: 'CADASTRO_CLIENTE', pendencias: pend, id };
+    }
+
     if (!ctribnac) {
       await finalizar(Pg, id, { ...dados, status: 'ERRO', erros: [{ Codigo: 'SEM_CTRIBNAC', Descricao: `Serviço sem código de tributação nacional (produto ${produto}). Preencha o B1_CODISS ou o de-para.` }] });
       return { ok: false, erro: 'SEM_CTRIBNAC', produto, id };
@@ -310,7 +362,8 @@ async function emitirNota(app, { serie = 'C', doc, cliente, loja, user, observac
     cfg.cTribNacPadrao = ctribnac;
     cfg.cTribMun = tm.cTribMun;   // código municipal de Barretos (obrigatório no Emissor Nacional)
     cfg.cIndOp = cIndOp;     // IBS/CBS: indicador da operação (por serviço, de-para)
-    cfg.cNBS = nbs;          // IBS/CBS: item da NBS (por serviço, de-para)
+    cfg.cNBS = desligado(process.env.NFSE_NBS) ? '' : nbs;   // item da NBS (de-para); NFSE_NBS=0 não manda
+    if (cfg.pisCofins && cstPisCofins) cfg.pisCofins = { ...cfg.pisCofins, cst: cstPisCofins };
     cfg.aliqIss = aliqIss;   // ISS: alíquota do de-para (0 = NÃO INCIDÊNCIA → tribISSQN=4)
     cfg.tribIssqn = tribIssqn;       // ISS explícito no de-para (2 = Imunidade), vence a regra acima
     cfg.tpImunidade = tpImunidade;   // tipo da imunidade (obrigatório quando tribIssqn = 2)
@@ -363,4 +416,4 @@ function provavelmenteEmitida(erros) {
   return /504\s*gateway|compartilhada com o adn|j[áa] escriturada|\be1268\b|\be0014\b/.test(txt);
 }
 
-module.exports = { emitirNota, resolverCtribNac, config, depara, cnpjPrestador, clienteExcluido, provavelmenteEmitida, recuperarPorDps, nfseConfere, serieDpsDe, seriesDps, cTribMunDe, CTRIBMUN_BARRETOS };
+module.exports = { emitirNota, pendenciasTomador, resolverCtribNac, config, depara, cnpjPrestador, clienteExcluido, provavelmenteEmitida, recuperarPorDps, nfseConfere, serieDpsDe, seriesDps, cTribMunDe, CTRIBMUN_BARRETOS };

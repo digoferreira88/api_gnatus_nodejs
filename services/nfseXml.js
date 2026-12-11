@@ -7,9 +7,10 @@
 // assinatura (XMLDSig RSA-SHA1 sobre <infDPS Id=...>) é aplicada depois em
 // services/nfseAssinatura.js; o envio (gzip+base64+REST) em services/nfseBarretos.js.
 //
-// Namespace: http://www.sped.fazenda.gov.br/nfse · versao 1.00.
-// ⚠️ Layout construído a partir do MOC do Padrão Nacional; ajustar fino pelas
-// rejeições da Produção Restrita (fluxo recomendado pela RLZ).
+// Namespace: http://www.sped.fazenda.gov.br/nfse · versao 1.00 (sem IBS/CBS) ou 1.01
+// (com o grupo IBSCBS). Ordem dos elementos conferida no XSD oficial v1.01
+// (esquemas-xsd-v1.01-20260209.zip, gov.br/nfse) em 10/12/2026: o DPS gerado aqui
+// valida contra DPS_v1.00.xsd e DPS_v1.01.xsd.
 
 const IBGE_UF = {
   AC: '12', AL: '27', AP: '16', AM: '13', BA: '29', CE: '23', DF: '53', ES: '32',
@@ -118,15 +119,15 @@ function blocoToma(t) {
   `</toma>`;
 }
 
-// 🔶 IBS/CBS (Reforma Tributária, LC 214/2025) — grupos exigidos por Barretos desde
-// 03/08/2026 (NT SE/CGNFS-e nº 004, leiaute AnexoVI-RTC_IBSCBS V1.01.x).
-// Nomes de campos e valores confirmados na NT004 + orientação do fiscal (04/08):
+// 🔶 IBS/CBS (Reforma Tributária, LC 214/2025) — NT SE/CGNFS-e nº 004, leiaute 1.01.
+// Valores do fiscal (planilha de 04/08 e de 10/12/2026, docs/fiscal):
 //   CST=000 (tributação integral), cClassTrib=000001, cIndOp por serviço (de-para),
 //   finNFSe=0 (regular), indFinal=0, indDest=0 (tomador=adquirente=destinatário),
 //   "compra governamental? Não" → grupo tpEnteGov omitido.
-// ⚠️ PROVISÓRIO — a ORDEM exata dos elementos e o bump de versão (1.00→1.01) ainda
-// precisam ser batidos contra o XSD oficial / iterando na Produção Restrita (fluxo
-// recomendado pela RLZ). Tudo aqui só sai quando cfg.ibsCbs=true (env NFSE_IBSCBS).
+// Ordem conferida no XSD v1.01 (TCRTCInfoIBSCBS): finNFSe, indFinal, cIndOp, [tpOper,
+// gRefNFSe, tpEnteGov], indDest, [dest, imovel], valores/trib/gIBSCBS(CST, cClassTrib).
+// Os valores (alíquotas, base, IBS/CBS apurados) quem calcula é o Sistema Nacional.
+// Só sai com cfg.ibsCbs=true (env NFSE_IBSCBS) e cIndOp no de-para; leva o DPS a 1.01.
 const IBSCBS_CST = '000';
 const IBSCBS_CCLASSTRIB = '000001';
 
@@ -139,18 +140,51 @@ function grupoGIbsCbs(cfg) {
 }
 
 // infDPS/IBSCBS — grupo de operação + destaque tributário do IBS/CBS.
-// ✅ Path confirmado pela restrita (04/08 E9999 "Undefined array key
-// DPS.infDPS.IBSCBS.valores.trib.gIBSCBS.CST"): o gIBSCBS (CST/cClassTrib) fica em
-// IBSCBS/valores/trib/gIBSCBS — NÃO no <valores><trib> do ISS.
+// O gIBSCBS (CST/cClassTrib) fica em IBSCBS/valores/trib/gIBSCBS — NÃO no <valores><trib>
+// do ISS (restrita RLZ 04/08 e XSD v1.01). cIndOp é obrigatório no XSD: sem ele no de-para
+// o grupo inteiro não vai (devolve '') e o DPS sai na 1.00, como antes.
 function blocoIbsCbsOper(cfg) {
   const cIndOp = soDig(cfg.cIndOp);
+  if (!/^\d{6}$/.test(cIndOp)) return '';
   return `<IBSCBS>` +
     `<finNFSe>0</finNFSe>` +
     `<indFinal>0</indFinal>` +
-    (cIndOp ? `<cIndOp>${esc(cIndOp)}</cIndOp>` : '') +
+    `<cIndOp>${cIndOp}</cIndOp>` +
     `<indDest>0</indDest>` +
     `<valores><trib>${grupoGIbsCbs(cfg)}</trib></valores>` +
   `</IBSCBS>`;
+}
+
+// PIS/COFINS (valores/trib/tribFed/piscofins) — pedido do fiscal em 10/12/2026, igual ao
+// que o Emissor Web monta nas notas do portal (SV/000015, 000035, 000059, versão 1.01):
+//   <CST>01</CST><vBCPisCofins>540.33</vBCPisCofins><pAliqPis>0.65</pAliqPis>
+//   <pAliqCofins>3.00</pAliqCofins><vPis>3.51</vPis><vCofins>16.21</vCofins>
+//   <tpRetPisCofins>0</tpRetPisCofins>   (0 = PIS/COFINS/CSLL não retidos)
+// Base = valor do serviço; valores arredondados ao centavo (meio para cima), como o portal.
+// cfg.pisCofins = { cst, aliqPis, aliqCofins, tpRet }. Sem objeto, CST vazio ou "00"
+// (Nenhum) = não manda o grupo. CST diferente de 01/02 manda só CST + tipo de retenção.
+const centavos = (v) => Math.round((Number(v) || 0) * 100);
+const deCentavos = (c) => (c / 100).toFixed(2);
+function blocoTribFed(nota, cfg) {
+  const pc = cfg.pisCofins;
+  const cst = pc ? soDig(pc.cst).padStart(2, '0').slice(-2) : '';
+  if (!cst || cst === '00') return '';
+  const tpRet = /^\d$/.test(trim(pc.tpRet)) ? trim(pc.tpRet) : '0';
+  if (cst !== '01' && cst !== '02') {
+    return `<tribFed><piscofins><CST>${cst}</CST><tpRetPisCofins>${tpRet}</tpRetPisCofins></piscofins></tribFed>`;
+  }
+  const bc = centavos(nota.valorServicos);
+  const bpPis = Math.round((Number(pc.aliqPis) || 0) * 100);        // 0,65% → 65 (centésimos de ponto)
+  const bpCofins = Math.round((Number(pc.aliqCofins) || 0) * 100);  // 3,00% → 300
+  return `<tribFed><piscofins>` +
+    `<CST>${cst}</CST>` +
+    `<vBCPisCofins>${deCentavos(bc)}</vBCPisCofins>` +
+    `<pAliqPis>${deCentavos(bpPis)}</pAliqPis>` +
+    `<pAliqCofins>${deCentavos(bpCofins)}</pAliqCofins>` +
+    `<vPis>${deCentavos(Math.round(bc * bpPis / 10000))}</vPis>` +
+    `<vCofins>${deCentavos(Math.round(bc * bpCofins / 10000))}</vCofins>` +
+    `<tpRetPisCofins>${tpRet}</tpRetPisCofins>` +
+  `</piscofins></tribFed>`;
 }
 
 function blocoServValores(nota, cfg) {
@@ -162,14 +196,17 @@ function blocoServValores(nota, cfg) {
   // Vem de cfg.cTribMun (tabela em nfseEmissao.js); vazio = não manda.
   const cTribNac = soDig(nota.itemListaServico || cfg.cTribNacPadrao);
   const cTribMun = soDig(cfg.cTribMun);
-  const cNBS = soDig(cfg.cNBS);                               // NBS sem pontos (IBS/CBS)
+  // cNBS = item da NBS sem pontos (9 dígitos, "1.1104.20.00" → 111042000). Existe no
+  // leiaute 1.00 e 1.01, então vai sempre que o de-para tiver (independe do IBS/CBS);
+  // o fiscal pediu em 10/12/2026 (o portal preenche). Fora de 9 dígitos não manda.
+  const cNBS = soDig(cfg.cNBS);
   const serv = `<serv>` +
     `<locPrest><cLocPrestacao>${cLoc}</cLocPrestacao></locPrest>` +
     `<cServ>` +
       `<cTribNac>${esc(cTribNac)}</cTribNac>` +
       (cTribMun ? `<cTribMun>${esc(cTribMun)}</cTribMun>` : '') +
       `<xDescServ>${esc(nota.discriminacao)}</xDescServ>` +
-      ((cfg.ibsCbs && cNBS) ? `<cNBS>${esc(cNBS)}</cNBS>` : '') +
+      (/^\d{9}$/.test(cNBS) ? `<cNBS>${cNBS}</cNBS>` : '') +
     `</cServ>` +
   `</serv>`;
   // tribISSQN: 1=Operação tributável · 2=Imunidade · 4=Não Incidência.
@@ -190,14 +227,14 @@ function blocoServValores(nota, cfg) {
   const semIss = tribISSQN === '2' || tribISSQN === '4';
   // Total aproximado dos tributos (Lei 12.741/2012). A Gnatus NÃO é optante do Simples:
   // o Sistema Nacional recusa indTotTrib e pTotTribSN para não optante (E0713, 06/11/2026 —
-  // o RLZ aceitava indTotTrib=0). Vai em PERCENTUAIS, como o Emissor Web monta (NFS-e 16,
-  // armazenagem): federal = PIS 0,65 + COFINS 3,00 · estadual 0 · municipal = alíquota do ISS
-  // do de-para (fração 0.03 → 3,00; não incidência → 0).
+  // o RLZ aceitava indTotTrib=0). Vai em PERCENTUAIS, como o Emissor Web monta: federal
+  // 6,15 = PIS 0,65 + COFINS 3,00 + CSLL 1,00 + IR 1,50 (fiscal, 10/12/2026; antes 4,65) ·
+  // estadual 0 · municipal = alíquota do ISS do de-para (0.03 → 3,00; imune/não incid. → 0).
   const pct = (v) => (Math.round((Number(v) || 0) * 100) / 100).toFixed(2);
   const aliq = Number(cfg.aliqIss);
   const pMun = semIss ? 0 : (Number.isFinite(aliq) && cfg.aliqIss !== undefined ? (aliq < 1 ? aliq * 100 : aliq) : (cfg.pTotTribMun ?? 3));
   const totTrib = `<totTrib><pTotTrib>` +
-      `<pTotTribFed>${pct(cfg.pTotTribFed ?? 4.65)}</pTotTribFed>` +
+      `<pTotTribFed>${pct(cfg.pTotTribFed ?? 6.15)}</pTotTribFed>` +
       `<pTotTribEst>${pct(cfg.pTotTribEst ?? 0)}</pTotTribEst>` +
       `<pTotTribMun>${pct(pMun)}</pTotTribMun>` +
     `</pTotTrib></totTrib>`;
@@ -209,6 +246,7 @@ function blocoServValores(nota, cfg) {
         (tribISSQN === '2' ? `<tpImunidade>${tpImunidade}</tpImunidade>` : '') +   // XSD: depois do tribISSQN (e do cPaisResult, que não mandamos), antes do tpRetISSQN
         `<tpRetISSQN>${nota.issRetido ? 2 : 1}</tpRetISSQN>` + // 1=Não retido, 2=Retido tomador
       `</tribMun>` +                                           // alíquota NÃO vai no DPS — a prefeitura calcula
+      blocoTribFed(nota, cfg) +                                // PIS/COFINS (XSD: entre tribMun e totTrib)
       totTrib +                                                // aprox. Lei 12.741, em percentuais
     `</trib>` +
   `</valores>`;
@@ -223,9 +261,10 @@ function montarDps(nota, cfg) {
   const serie = soDig(cfg.serieDps) || '1';                    // série do DPS = numérica
   const id = idInfDps(cMunEmi, cfg.cnpjPrestador, serie, nota.rps.numero);
   const tpAmb = cfg.tpAmb || 2;                                // 2=Produção Restrita (homologação)
-  // Versão do LEIAUTE (atributo do <DPS>). Com IBS/CBS bate no leiaute RTC (1.01).
-  // ⚠️ confirmar a string exata no XSD (pode ser "1.01"); override via cfg.versaoLeiaute.
-  const versao = trim(cfg.versaoLeiaute) || (cfg.ibsCbs ? '1.01' : '1.00');
+  // Versão do LEIAUTE (atributo do <DPS>; o XSD aceita "1.00" ou "1.01"). O grupo IBSCBS
+  // só existe na 1.01 (é a versão que o Emissor Web usa). Override via cfg.versaoLeiaute.
+  const ibsCbs = cfg.ibsCbs ? blocoIbsCbsOper(cfg) : '';
+  const versao = trim(cfg.versaoLeiaute) || (ibsCbs ? '1.01' : '1.00');
 
   const inf =
     `<infDPS Id="${id}">` +
@@ -240,7 +279,7 @@ function montarDps(nota, cfg) {
       blocoPrest(cfg) +
       blocoToma(nota.tomador) +
       blocoServValores(nota, cfg) +
-      (cfg.ibsCbs ? blocoIbsCbsOper(cfg) : '') +               // infDPS/IBSCBS (⚠️ posição a confirmar no XSD)
+      ibsCbs +                                                 // infDPS/IBSCBS: último filho do infDPS (XSD v1.01)
     `</infDPS>`;
 
   const xml = `<DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="${esc(versao)}">${inf}</DPS>`;

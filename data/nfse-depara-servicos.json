@@ -881,5 +881,23 @@
     "cTribNac": "10.02.02",
     "nbs": "1.0905.11.00",
     "cIndOp": "100301"
+  },
+  {
+    "codigo": "012736",
+    "descricao": "SERVICO TAXA DE TRAFEGO PAGO (ADS)",
+    "aliqIss": "0.05",
+    "codServPrefeitura": "1708",
+    "cTribNac": "17.08.01",
+    "nbs": "1.1103.22.00",
+    "cIndOp": "100301"
+  },
+  {
+    "codigo": "012737",
+    "descricao": "SERVICO OUTRAS TAXAS PARA FRANQUIAS",
+    "aliqIss": "0.05",
+    "codServPrefeitura": "1708",
+    "cTribNac": "17.08.01",
+    "nbs": "1.1103.22.00",
+    "cIndOp": "100301"
   }
 ]
