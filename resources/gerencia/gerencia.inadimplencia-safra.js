@@ -6,11 +6,14 @@
 //   - faturado  = SUM(E1_VALOR) dos títulos da safra (denominador)
 //   - vencido   = SUM(E1_SALDO) em aberto e vencido hoje
 //   - aberto    = SUM(E1_SALDO) em aberto (vencido + a vencer)
-//   e as versões "sem acordos" (descontando clientes com status NEGOCIANDO,
-//   ACORDO_EM_ANDAMENTO, RETENÇÃO ou CONFISSÃO DE DÍVIDA no módulo de Cobrança).
-// Clientes com status DEVOLUÇÃO ou AJUSTE INTERNO são removidos por completo da
-// análise. JURÍDICO e PERDA contam como inadimplência. RETENÇÃO permanece no
-// Total mas é descontada de "Sem acordos" (como NEGOCIANDO/ACORDO EM ANDAMENTO) — 01/07/2026.
+//   e as versões "sem acordos".
+// Regra pelo SUB-STATUS DO TÍTULO (tab_cobranca_status_titulo), como a equipe de
+// Cobrança trabalha — o status do CLIENTE não entra mais (14/12/2026):
+//   - FORA da análise (sai das vendas E da inadimplência): Solicitação de baixa
+//     CR, Distrato, Devolução, Ajuste interno, Acordo jurídico;
+//   - descontado só do "Sem acordos" (fica no Total): Acordo em andamento,
+//     Contrato de Confissão de Dívida, Retenção.
+// Lista FIXA aqui (não segue o filtro escondido da gestora no Painel de Cobrança).
 //
 // Filtros (10/12/2026) — todos de MÚLTIPLA seleção, lista separada por vírgula;
 // vazio = todos. O código vazio no Protheus é enviado como "-".
@@ -46,6 +49,15 @@ const VAZIO = '-';   // código em branco no Protheus (título sem forma / sem p
 
 const lista = (v) => String(v == null ? '' : v).split(',').map(s => s.trim()).filter(Boolean);
 
+// Sub-status do título (valores de services/cobrancaStatus.js)
+const SUB_FORA = ['SOLICITACAO_BAIXA_CR', 'DISTRATO', 'DEVOLUCAO', 'AJUSTE_INTERNO', 'ACORDO_JURIDICO'];
+const SUB_ACORDO = ['ACORDO_EM_ANDAMENTO', 'CONFISSAO_DIVIDA', 'RETENCAO'];
+// Chave do título: valores entram literais no SQL, então só alfanumérico
+// (mesma regra de services/cobrancaFiltroEscondido.js).
+const san = (v) => trim(v).replace(/[^A-Za-z0-9]/g, '');
+const chaveTitulo = (r) =>
+  [r.cliente_cod, r.cliente_loja, r.titulo_prefixo, r.titulo_num, r.titulo_parcela, r.titulo_tipo].map(san).join('|');
+
 module.exports = (app) => ({
   verb: 'get',
   route: '/inadimplencia-safra',
@@ -73,59 +85,73 @@ module.exports = (app) => ({
         if (ms.length) { anos.push(String(a)); meses[String(a)] = ms; }
       }
 
-      // 1) clientes DESCONTADOS do "sem acordos" (mas presentes no Total):
-      //    status NEGOCIANDO, ACORDO_EM_ANDAMENTO, RETENÇÃO ou CONFISSÃO DE DÍVIDA
-      //    na Cobrança, mais qualquer cliente marcado manualmente na carteira NEGOCIACAO.
-      const negocRows = await Pg.connectAndQuery(
-        `SELECT cliente_cod, cliente_loja FROM tab_cobranca_status_cliente
-           WHERE UPPER(TRIM(status)) IN ('NEGOCIANDO', 'ACORDO_EM_ANDAMENTO', 'RETENCAO', 'CONFISSAO_DIVIDA')
-         UNION
-         SELECT cliente_cod, cliente_loja FROM tab_cobranca_atribuicao
-           WHERE UPPER(TRIM(carteira)) = 'NEGOCIACAO'`, {});
-      const negocKeys = negocRows.map(r => `${trim(r.cliente_cod)}|${trim(r.cliente_loja)}`);
-      // condição SQL p/ a parcela em negociação (false se ninguém classificado)
-      const keysToSql = (keys) => keys.length
-        ? `(RTRIM(se1.E1_CLIENTE)+'|'+RTRIM(se1.E1_LOJA)) IN (${keys.map(k => `'${k.replace(/'/g, "''")}'`).join(',')})`
-        : `1=0`;
-      const condNegoc = keysToSql(negocKeys);
-
-      // 1b) clientes removidos POR COMPLETO da análise (não entram no faturado
-      //     da safra nem na inadimplência): DEVOLUÇÃO e AJUSTE INTERNO.
-      //     (JURÍDICO e PERDA contam normal; RETENÇÃO fica no Total mas é
-      //     descontada do "Sem acordos" — tratada junto da negociação, acima.)
-      const STATUS_FORA = ['DEVOLUCAO', 'AJUSTE_INTERNO'];
-      const foraRows = await Pg.connectAndQuery(
-        `SELECT cliente_cod, cliente_loja FROM tab_cobranca_status_cliente
-           WHERE UPPER(TRIM(status)) IN (${STATUS_FORA.map(s => `'${s}'`).join(', ')})`, {});
-      const foraKeys = foraRows.map(r => `${trim(r.cliente_cod)}|${trim(r.cliente_loja)}`);
-      const filtroFora = `AND NOT (${keysToSql(foraKeys)})`;
+      // 1) sub-status dos TÍTULOS: os de SUB_FORA saem da análise inteira; os de
+      //    SUB_ACORDO ficam no Total e são descontados do "Sem acordos".
+      const subRows = await Pg.connectAndQuery(
+        `SELECT cliente_cod, cliente_loja, titulo_prefixo, titulo_num, titulo_parcela, titulo_tipo,
+                UPPER(TRIM(status)) status
+           FROM tab_cobranca_status_titulo
+          WHERE UPPER(TRIM(status)) IN (${[...SUB_FORA, ...SUB_ACORDO].map(s => `'${s}'`).join(', ')})`, {});
+      const setFora = new Set(SUB_FORA);
+      const marca = new Map();          // chave do título -> 'F' (fora) | 'A' (acordo)
+      const clientesMarcados = new Set();
+      for (const r of subRows || []) {
+        marca.set(chaveTitulo(r), setFora.has(r.status) ? 'F' : 'A');
+        if (san(r.cliente_cod)) clientesMarcados.add(san(r.cliente_cod));
+      }
 
       // Safra = MÊS DO PEDIDO DE VENDA (C5_EMISSAO). Fallback p/ a emissão do
       // título quando não há pedido vinculado (títulos avulsos/financeiros).
       const dataSafra = `CASE WHEN c5.C5_EMISSAO IS NOT NULL AND LEN(RTRIM(c5.C5_EMISSAO)) = 8 THEN c5.C5_EMISSAO ELSE se1.E1_EMISSAO END`;
-      const sql = `
-        SELECT LEFT(${dataSafra}, 6) mes, RTRIM(c5.C5_ZTIPO) bu,
-               RTRIM(se1.E1_FORMAPG) forma, RTRIM(se1.E1_TIPO) tipo,
-               SUM(se1.E1_VALOR) faturado,
-               SUM(CASE WHEN se1.E1_SALDO > 0 AND se1.E1_VENCREA <= GETDATE() THEN se1.E1_SALDO ELSE 0 END) vencido,
-               SUM(CASE WHEN se1.E1_SALDO > 0 THEN se1.E1_SALDO ELSE 0 END) aberto,
-               SUM(CASE WHEN se1.E1_SALDO > 0 AND se1.E1_VENCREA <= GETDATE() AND ${condNegoc} THEN se1.E1_SALDO ELSE 0 END) vencido_negoc,
-               SUM(CASE WHEN se1.E1_SALDO > 0 AND ${condNegoc} THEN se1.E1_SALDO ELSE 0 END) aberto_negoc
+      const grupo = `LEFT(${dataSafra}, 6), RTRIM(c5.C5_ZTIPO), RTRIM(se1.E1_FORMAPG), RTRIM(se1.E1_TIPO)`;
+      const colsGrupo = `LEFT(${dataSafra}, 6) mes, RTRIM(c5.C5_ZTIPO) bu, RTRIM(se1.E1_FORMAPG) forma, RTRIM(se1.E1_TIPO) tipo`;
+      const VENC = `CASE WHEN se1.E1_SALDO > 0 AND se1.E1_VENCREA <= GETDATE() THEN se1.E1_SALDO ELSE 0 END`;
+      const ABER = `CASE WHEN se1.E1_SALDO > 0 THEN se1.E1_SALDO ELSE 0 END`;
+      const base = `
           FROM SE1010 se1 WITH (NOLOCK)
           LEFT JOIN SC5010 c5 WITH (NOLOCK)
             ON c5.C5_FILIAL = se1.E1_FILIAL AND RTRIM(c5.C5_NUM) = RTRIM(se1.E1_PEDIDO) AND c5.D_E_L_E_T_ <> '*'
          WHERE se1.D_E_L_E_T_ <> '*' AND RTRIM(se1.E1_TIPO) NOT IN ('RA','NCC')
-           AND LEFT(${dataSafra}, 4) BETWEEN @anoMin AND @anoMax
-           ${filtroFora}
-         GROUP BY LEFT(${dataSafra}, 6), RTRIM(c5.C5_ZTIPO), RTRIM(se1.E1_FORMAPG), RTRIM(se1.E1_TIPO)`;
-      const [rows, sx5] = await Promise.all([
-        Protheus.connectAndQuery(sql, { anoMin: String(anoMin), anoMax: String(anoMax) }),
+           AND LEFT(${dataSafra}, 4) BETWEEN @anoMin AND @anoMax`;
+      // agregado do período (sem sub-status: a lista de títulos dentro do SQL
+      // deixava a consulta ~10x mais lenta)
+      const sql = `SELECT ${colsGrupo}, SUM(se1.E1_VALOR) faturado, SUM(${VENC}) vencido, SUM(${ABER}) aberto
+        ${base}
+         GROUP BY ${grupo}`;
+      // títulos dos clientes com algum sub-status da regra — o ajuste é feito no Node
+      const sqlMarcados = clientesMarcados.size ? `SELECT ${colsGrupo},
+               RTRIM(se1.E1_CLIENTE) cliente_cod, RTRIM(se1.E1_LOJA) cliente_loja, RTRIM(se1.E1_PREFIXO) titulo_prefixo,
+               RTRIM(se1.E1_NUM) titulo_num, RTRIM(se1.E1_PARCELA) titulo_parcela, RTRIM(se1.E1_TIPO) titulo_tipo,
+               se1.E1_VALOR faturado, ${VENC} vencido, ${ABER} aberto
+        ${base}
+           AND se1.E1_CLIENTE IN (${[...clientesMarcados].map(c => `'${c}'`).join(',')})` : null;
+      const params = { anoMin: String(anoMin), anoMax: String(anoMax) };
+      const [rows, marcadosRows, sx5] = await Promise.all([
+        Protheus.connectAndQuery(sql, params),
+        sqlMarcados ? Protheus.connectAndQuery(sqlMarcados, params) : [],
         Protheus.connectAndQuery(
           `SELECT RTRIM(X5_TABELA) tabela, RTRIM(X5_CHAVE) chave, RTRIM(X5_DESCRI) descri
              FROM SX5010 WITH (NOLOCK)
             WHERE X5_TABELA IN ('Z1', 'Z2', '05') AND D_E_L_E_T_ <> '*'
             ORDER BY X5_FILIAL`, {})
       ]);
+
+      // ajuste por grupo (mês|BU|forma|tipo): FORA sai de tudo; ACORDO só do "Sem acordos"
+      const chaveGrupo = (r) => [trim(r.mes), trim(r.bu).toUpperCase(), trim(r.forma).toUpperCase(), trim(r.tipo).toUpperCase()].join('|');
+      const ajuste = new Map();
+      const noPeriodo = { fora: 0, acordo: 0 };
+      for (const t of marcadosRows || []) {
+        const m = marca.get(chaveTitulo(t));
+        if (!m) continue;
+        const g = chaveGrupo(t);
+        if (!ajuste.has(g)) ajuste.set(g, { faturado: 0, vencido: 0, aberto: 0, vencidoAcordo: 0, abertoAcordo: 0 });
+        const a = ajuste.get(g);
+        if (m === 'F') {
+          a.faturado += num(t.faturado); a.vencido += num(t.vencido); a.aberto += num(t.aberto); noPeriodo.fora++;
+        } else {
+          a.vencidoAcordo += num(t.vencido); a.abertoAcordo += num(t.aberto); noPeriodo.acordo++;
+        }
+      }
 
       // nomes amigáveis: Z1 = BU, Z2 = forma de pagamento, 05 = tipo de título
       const nomes = { Z1: {}, Z2: {}, '05': {} };
@@ -163,8 +189,14 @@ module.exports = (app) => ({
         const bu = buCod || VAZIO;
         const forma = trim(r.forma).toUpperCase() || VAZIO;
         const tipo = trim(r.tipo).toUpperCase() || VAZIO;
-        const fat = num(r.faturado), venc = num(r.vencido), ab = num(r.aberto);
-        const v = { faturado: fat, vencido: venc, aberto: ab, vencidoSA: venc - num(r.vencido_negoc), abertoSA: ab - num(r.aberto_negoc) };
+        const aj = ajuste.get(chaveGrupo(r));
+        const fat = num(r.faturado) - (aj ? aj.faturado : 0);
+        const venc = num(r.vencido) - (aj ? aj.vencido : 0);
+        const ab = num(r.aberto) - (aj ? aj.aberto : 0);
+        // grupo que só tinha títulos fora da análise: some (como se nem existisse)
+        if (aj && Math.abs(fat) < 0.005 && Math.abs(ab) < 0.005) continue;
+        const v = { faturado: fat, vencido: venc, aberto: ab,
+          vencidoSA: venc - (aj ? aj.vencidoAcordo : 0), abertoSA: ab - (aj ? aj.abertoAcordo : 0) };
 
         // toda opção do período aparece na lista; o valor ao lado dela respeita
         // os OUTROS dois filtros (ex.: R$ da BU já considera forma e tipo marcados)
@@ -220,8 +252,8 @@ module.exports = (app) => ({
         meses,
         filtros: { formas, tipos, bus },
         opcoes,
-        negociacaoConfigurada: negocKeys.length,   // 0 = "sem acordos" sai igual ao "total"
-        excluidosAnalise: foraKeys.length,         // clientes DEVOLUÇÃO/AJUSTE INTERNO fora da análise
+        // nº de títulos com sub-status da regra no período (antes dos filtros de tela) — conferência
+        subStatus: { titulosFora: noPeriodo.fora, titulosAcordo: noPeriodo.acordo },
         canais: canaisOut,
         total: fmtMapa(totalAno),
         totalMes: fmtMapa(totalMes),
