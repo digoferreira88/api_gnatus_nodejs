@@ -25,8 +25,9 @@ function pedidoB2C(op = {}) {
   return {
     id: 'gid://shopify/Order/9001', name: '#1050', number: 1050, createdAt: '2026-12-18T10:00:00Z',
     displayFinancialStatus: 'PAID', cancelledAt: null, tags: op.tags || ['forca-de-vendas'],
-    currentTotalPriceSet: { shopMoney: { amount: '100.00' } },
-    totalShippingPriceSet: { shopMoney: { amount: '0.00' } },
+    currentTotalPriceSet: { shopMoney: { amount: op.total || '100.00' } },
+    totalShippingPriceSet: { shopMoney: { amount: op.freteCheio || '0.00' } },
+    currentShippingPriceSet: { shopMoney: { amount: op.fretePago || '0.00' } },
     totalDiscountsSet: { shopMoney: { amount: '0.00' } },
     paymentGatewayNames: ['manual'],
     customAttributes: [{ key: '_pagamento_erp', value: JSON.stringify(pixSite) }],
@@ -97,4 +98,20 @@ test('documento divergente bloqueia na B2C', async () => {
   const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, p, opc);
   assert.equal(m.destino.status, 'bloqueado');
   assert.match(m.destino.motivo, /documento diverge/);
+});
+
+// Visto nos pedidos #1099 a #1101 da B2B: com frete grátis o totalShippingPriceSet
+// continua trazendo o frete cheio.
+test('frete grátis: vale o frete que o cliente pagou, não o de tabela', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ freteCheio: '29.69' }), opc);
+  assert.deepEqual([m.destino.status, m.frete, m.payload.frete], ['aprovado', 0, 0]);
+});
+
+test('frete com desconto parcial entra no total e vai para o ERP', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ freteCheio: '29.69', fretePago: '10.00', total: '110.00' }), opc);
+  assert.deepEqual([m.destino.status, m.payload.frete], ['aprovado', 10]);
+});
+
+test('a consulta pede o frete já com desconto', () => {
+  assert.match(Pedidos.CAMPOS, /currentShippingPriceSet \{ shopMoney \{ amount \} \}/);
 });

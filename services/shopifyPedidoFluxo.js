@@ -33,6 +33,12 @@ const MAX_TENTATIVAS_CADASTRO = 3;
 // Tag erp-<número> que falhou é tentada de novo só por alguns dias (escopo faltando no
 // app da loja não pode virar uma chamada a cada ciclo para sempre).
 const DIAS_RETENTAR_TAG = 3;
+// Só o app da B2C tem write_orders; na B2B a chamada falharia sempre.
+const LOJAS_COM_TAG = ['b2c'];
+// O app só enxerga os últimos 60 dias de pedidos (escopo read_orders; ver mais exige
+// read_all_orders). Por isso "não achei" nunca é lido como "não existe".
+const DIAS_VISIVEIS = 60;
+const NAO_ENCONTRADO = `não encontrado na loja: o Shopify só mostra ao app os últimos ${DIAS_VISIVEIS} dias; conferir o pedido no painel da loja`;
 
 async function logar(Pg, loja, orderNumber, origem, acao, detalhe) {
   try {
@@ -130,9 +136,10 @@ async function registrar({ Pg, Protheus }, loja, pedido, { origem = 'CRON', cort
 // é relido na loja e no Protheus a cada ciclo.
 async function reavaliarPendentes({ Pg, Protheus }, loja, { corte = null, origem = 'CRON', limite = 50 } = {}) {
   const linhas = await Pg.connectAndQuery(
-    `SELECT order_number, status, motivo FROM tab_shopify_pedido
+    `SELECT order_number, status, motivo, EXTRACT(DAY FROM NOW() - recebido_em)::int dias
+       FROM tab_shopify_pedido
       WHERE loja = @loja AND status IN ('recebido', 'bloqueado', 'aguardando_cadastro')
-      ORDER BY recebido_em LIMIT @lim`, { loja, lim: limite });
+      ORDER BY atualizado_em LIMIT @lim`, { loja, lim: limite });
 
   const resumo = { reavaliados: 0, mudaram: 0, erros: 0 };
   for (const l of linhas) {
@@ -141,9 +148,14 @@ async function reavaliarPendentes({ Pg, Protheus }, loja, { corte = null, origem
       const pedido = await Pedidos.buscarPorNumero(loja, n);
       resumo.reavaliados++;
       if (!pedido) {
-        await mudarStatus(Pg, loja, n, 'ignorado', 'pedido não existe mais na loja');
-        await logar(Pg, loja, n, origem, 'ignorado', 'pedido não existe mais na loja');
-        resumo.mudaram++;
+        // Só sai da fila quem nunca foi pago e já passou da janela. O resto pode ter
+        // dinheiro recebido: fica onde está, com o motivo à vista.
+        const expirou = trim(l.status) === 'recebido' && Number(l.dias) >= DIAS_VISIVEIS;
+        const novo = expirou ? 'ignorado' : trim(l.status);
+        const motivo = expirou ? `sem pagamento há mais de ${DIAS_VISIVEIS} dias` : NAO_ENCONTRADO;
+        await mudarStatus(Pg, loja, n, novo, motivo);
+        if (motivo !== trim(l.motivo)) await logar(Pg, loja, n, origem, novo, motivo);
+        if (expirou) resumo.mudaram++;
         continue;
       }
       const m = await Pedidos.montar({ Protheus }, pedido, { loja, corte });
@@ -157,6 +169,9 @@ async function reavaliarPendentes({ Pg, Protheus }, loja, { corte = null, origem
       }
     } catch (e) {
       resumo.erros++;
+      // Vai para o fim da fila: um pedido com erro não pode segurar os outros.
+      await Pg.connectAndQuery(
+        `UPDATE tab_shopify_pedido SET atualizado_em = NOW() WHERE loja = @loja AND order_number = @n`, { loja, n });
       await logar(Pg, loja, n, origem, 'erro', `reavaliação: ${e.message}`);
     }
   }
@@ -228,7 +243,7 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
   // Reprovar NUNCA é bloqueado: sempre se pode recusar uma venda.
   if (aprovado && Protheus) {
     const pedidoLoja = await Pedidos.buscarPorNumero(loja, n);
-    if (!pedidoLoja) throw new Error(`pedido ${n} não existe mais na loja`);
+    if (!pedidoLoja) throw new Error(`não dá para aprovar: pedido ${n} ${NAO_ENCONTRADO}`);
     const m = await Pedidos.montar({ Protheus }, pedidoLoja, { loja, corte });
     if (!m.pronto) {
       throw new Error(
@@ -258,9 +273,9 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
 // vez por pedido. O status fica "aprovado" e nada vai à SZ6010.
 async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = 'CRON', simular = true, corte = null } = {}) {
   const fila = await Pg.connectAndQuery(
-    `SELECT order_number FROM tab_shopify_pedido
+    `SELECT order_number, erro FROM tab_shopify_pedido
       WHERE loja = @loja AND status = 'aprovado' ${simular ? 'AND simulado_em IS NULL' : ''}
-      ORDER BY recebido_em LIMIT @lim`, { loja, lim: limite });
+      ORDER BY atualizado_em LIMIT @lim`, { loja, lim: limite });
 
   const resumo = { enviados: 0, simulados: 0, ignorados: 0, erros: 0, detalhes: [] };
   for (const linha of fila) {
@@ -268,9 +283,10 @@ async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = '
     try {
       // Relê o pedido na loja: ele pode ter sido cancelado desde a aprovação.
       const pedido = await Pedidos.buscarPorNumero(loja, n);
-      const m = pedido ? await Pedidos.montar({ Protheus }, pedido, { loja, corte }) : null;
-      if (!m || m.destino.status === 'ignorado') {
-        const motivo = m ? m.destino.motivo : 'pedido não existe mais na loja';
+      if (!pedido) throw new Error(NAO_ENCONTRADO);
+      const m = await Pedidos.montar({ Protheus }, pedido, { loja, corte });
+      if (m.destino.status === 'ignorado') {
+        const motivo = m.destino.motivo;
         await mudarStatus(Pg, loja, n, 'ignorado', motivo);
         await logar(Pg, loja, n, origem, 'ignorado', `não enviado: ${motivo}`);
         resumo.ignorados++;
@@ -302,7 +318,7 @@ async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = '
       await Pg.connectAndQuery(
         `UPDATE tab_shopify_pedido SET erro = @e, atualizado_em = NOW() WHERE loja = @loja AND order_number = @n`,
         { e: e.message.slice(0, 1000), loja, n });
-      await logar(Pg, loja, n, origem, 'erro', e.message);
+      if (e.message.slice(0, 1000) !== trim(linha.erro)) await logar(Pg, loja, n, origem, 'erro', e.message);
       resumo.erros++;
       resumo.detalhes.push(`${n}: ${e.message}`);
     }
@@ -324,7 +340,7 @@ async function marcarErpNaLoja(loja, shopifyId, pedidoErp) {
 }
 
 async function gravarTag(Pg, loja, n, shopifyId, pedidoErp, origem) {
-  if (!trim(shopifyId) || !trim(pedidoErp)) return false;
+  if (!LOJAS_COM_TAG.includes(loja) || !trim(shopifyId) || !trim(pedidoErp)) return false;
   try {
     await marcarErpNaLoja(loja, trim(shopifyId), trim(pedidoErp));
     await Pg.connectAndQuery(
@@ -373,6 +389,8 @@ async function conciliar({ Pg, Protheus }, loja, { origem = 'CRON' } = {}) {
       resumo.aguardando++;
     }
   }
+
+  if (!LOJAS_COM_TAG.includes(loja)) return resumo;
 
   // Tag que falhou numa rodada anterior.
   const semTag = await Pg.connectAndQuery(

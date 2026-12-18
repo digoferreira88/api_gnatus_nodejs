@@ -63,3 +63,31 @@ test('nada a avisar não envia', async () => {
   const r = await A.enviarPendentes({ Pg: pgCom([linhas[4]]) }, { emails: 'a@exemplo.com', agora, enviar: () => assert.fail('enviou') });
   assert.equal(r.enviados, 0);
 });
+
+test('aprovado que não consegue ser enviado também avisa', () => {
+  const base = { loja: 'b2c', status: 'aprovado', status_desde: '2026-12-17T12:00:00Z', alertas: {} };
+  const r = A.selecionar([
+    { ...base, order_number: 7, motivo: 'pagamento confirmado', erro: 'produto X bloqueado no Protheus' },
+    { ...base, order_number: 8, erro: null },                                              // só esperando (ou simulando)
+    { ...base, order_number: 9, erro: 'y', status_desde: '2026-12-17T19:00:00Z' }          // 1 h útil: ainda não
+  ], agora);
+  assert.deepEqual(r.map((x) => [x.numero, x.tipo]), [[7, 'parado']]);
+  assert.equal(r[0].texto, 'B2C #7 — parado há 8,0 h úteis em aprovado: produto X bloqueado no Protheus');
+});
+
+test('pedido que entrou pela metade no Protheus avisa na hora, uma vez', () => {
+  const p = { loja: 'b2c', order_number: 10, status: 'enviado', pedido_erp: '098765', enviado_em: '2026-12-17T19:50:00Z',
+    erro: 'PARCIAL: 1 de 3 itens viraram o pedido 098765 — o resto ficou de fora', alertas: {} };
+  const r = A.selecionar([p, { ...p, order_number: 11, alertas: { parcial: 'x' } }], agora);
+  assert.deepEqual(r.map((x) => [x.numero, x.tipo]), [[10, 'parcial']]);
+  assert.match(r[0].texto, /^B2C #10 — PARCIAL: 1 de 3 itens/);
+});
+
+test('a consulta dos alertas alcança aprovado com erro e parcial', async () => {
+  const Pg = pgCom([]);
+  await A.enviarPendentes({ Pg }, { emails: 'a@exemplo.com', agora, enviar: () => assert.fail('enviou') });
+  const sql = Pg.chamadas[0].sql;
+  assert.match(sql, /status = 'aprovado' AND erro IS NOT NULL/);
+  assert.match(sql, /erro LIKE 'PARCIAL:%'/);
+  assert.match(sql, /SELECT[^;]*\berro\b[^;]*FROM/);
+});

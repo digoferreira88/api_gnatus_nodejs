@@ -30,7 +30,7 @@ const CAMPOS = `
   tags sourceName
   currentTotalPriceSet { shopMoney { amount currencyCode } }
   currentSubtotalPriceSet { shopMoney { amount } }
-  totalShippingPriceSet { shopMoney { amount } }
+  currentShippingPriceSet { shopMoney { amount } }
   totalDiscountsSet { shopMoney { amount } }
   paymentGatewayNames
   note
@@ -112,7 +112,8 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
 
   const numero = Number(pedido.number);
   const total = num(pedido?.currentTotalPriceSet?.shopMoney?.amount);
-  const frete = num(pedido?.totalShippingPriceSet?.shopMoney?.amount);
+  // O frete que o cliente pagou: o totalShippingPriceSet ignora frete grátis e cupom.
+  const frete = num(pedido?.currentShippingPriceSet?.shopMoney?.amount);
   const desconto = num(pedido?.totalDiscountsSet?.shopMoney?.amount);
   const gateway = (pedido.paymentGatewayNames || [])[0] || '';
   const pago = trim(pedido.displayFinancialStatus).toUpperCase() === 'PAID';

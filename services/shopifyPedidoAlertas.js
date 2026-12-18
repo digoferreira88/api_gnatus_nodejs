@@ -1,9 +1,11 @@
 // services/shopifyPedidoAlertas.js — avisos por e-mail da fila de pedidos da Shopify.
 //
-// Antes, o alarme era só um contador na tela e ninguém era avisado. Três situações
+// Antes, o alarme era só um contador na tela e ninguém era avisado. Estas situações
 // mandam e-mail para SHOPIFY_PEDIDOS_ALERTA_EMAILS (lista separada por vírgula):
 //   travado   -> na staging há 2 h ou mais sem Z6_NUM (a rotina ADVPL falha em silêncio)
-//   parado    -> bloqueado ou aguardando_cadastro há 4 h úteis (seg–sex, 08h–18h)
+//   parcial   -> só parte dos itens virou pedido no Protheus
+//   parado    -> bloqueado, aguardando_cadastro ou aprovado com erro no envio há 4 h
+//                úteis (seg–sex, 08h–18h)
 //   cancelado -> cancelado na loja DEPOIS de ir ao ERP: alguém cancela no Protheus
 // Cada tipo é avisado uma vez por pedido (coluna alertas); "parado" rearma quando o
 // status muda (shopifyPedidoFluxo.mudarStatus). Um e-mail só por rodada.
@@ -56,10 +58,15 @@ function selecionar(linhas, agora = new Date()) {
         fora.push({ loja, numero, tipo: 'travado', texto: `${rotulo} — travado: na staging há ${virgula(horas)} h sem número do Protheus` });
       }
     }
-    if ((status === 'bloqueado' || status === 'aguardando_cadastro') && l.status_desde && !ja.parado) {
+    if (trim(l.erro).startsWith('PARCIAL:') && !ja.parcial) {
+      fora.push({ loja, numero, tipo: 'parcial', texto: `${rotulo} — ${trim(l.erro)}` });
+    }
+    const naoEnvia = status === 'aprovado' && trim(l.erro);
+    if ((status === 'bloqueado' || status === 'aguardando_cadastro' || naoEnvia) && l.status_desde && !ja.parado) {
       const uteis = horasUteis(l.status_desde, agora);
+      const porque = naoEnvia || trim(l.motivo);
       if (uteis >= HORAS_UTEIS_ATE_PARADO) {
-        fora.push({ loja, numero, tipo: 'parado', texto: `${rotulo} — parado há ${virgula(uteis)} h úteis em ${status}${trim(l.motivo) ? `: ${trim(l.motivo)}` : ''}` });
+        fora.push({ loja, numero, tipo: 'parado', texto: `${rotulo} — parado há ${virgula(uteis)} h úteis em ${status}${porque ? `: ${porque}` : ''}` });
       }
     }
     if (l.cancelado_loja_em && !ja.cancelado) {
@@ -74,10 +81,12 @@ async function enviarPendentes({ Pg }, { emails = process.env.SHOPIFY_PEDIDOS_AL
   if (!para) return { enviados: 0, motivo: 'SHOPIFY_PEDIDOS_ALERTA_EMAILS vazio' };
 
   const linhas = await Pg.connectAndQuery(
-    `SELECT loja, order_number, status, motivo, enviado_em, pedido_erp, status_desde, cancelado_loja_em, alertas
+    `SELECT loja, order_number, status, motivo, enviado_em, pedido_erp, erro, status_desde, cancelado_loja_em, alertas
        FROM tab_shopify_pedido
       WHERE (status = 'enviado' AND pedido_erp IS NULL)
          OR status IN ('bloqueado', 'aguardando_cadastro')
+         OR (status = 'aprovado' AND erro IS NOT NULL)
+         OR erro LIKE 'PARCIAL:%'
          OR cancelado_loja_em IS NOT NULL`, {});
   const alertas = selecionar(linhas, agora);
   if (!alertas.length) return { enviados: 0 };

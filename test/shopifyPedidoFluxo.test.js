@@ -167,3 +167,82 @@ test('confirmação grava a tag erp-<número> na loja', async (t) => {
   assert.ok(Pg.chamadas.some((c) => /tag_erp_em\s*=\s*NOW\(\)/.test(c.sql)));
 });
 
+
+// O Shopify só mostra ao app os últimos 60 dias de pedidos (escopo read_orders). "Não
+// achei" não quer dizer "não existe": visto no #1089 da B2B, real e já no Protheus.
+const naoAchado = (linha) => (sql) => (/status IN \('recebido'/.test(sql) ? [{ order_number: 1050, motivo: 'm', dias: 5, ...linha }] : []);
+
+test('pedido parado que a loja não mostra mais continua na fila, com o motivo', async (t) => {
+  for (const status of ['bloqueado', 'aguardando_cadastro']) {
+    dublar(t, { pedido: null });
+    const Pg = falso(naoAchado({ status, dias: 75 }));
+    const r = await Fluxo.reavaliarPendentes({ Pg, Protheus: falso() }, 'b2c', { corte: 1001 });
+    const up = Pg.chamadas.find((c) => /SET status_desde/.test(c.sql));
+    assert.equal(up.params.st, status);
+    assert.match(up.params.mot, /não encontrado na loja/);
+    assert.equal(r.mudaram, 0);
+    t.mock.restoreAll();
+  }
+});
+
+test('nunca pago e fora da janela de 60 dias sai da fila dizendo por quê', async (t) => {
+  dublar(t, { pedido: null });
+  const velho = falso(naoAchado({ status: 'recebido', dias: 61 }));
+  await Fluxo.reavaliarPendentes({ Pg: velho, Protheus: falso() }, 'b2c', { corte: 1001 });
+  const up = velho.chamadas.find((c) => /SET status_desde/.test(c.sql));
+  assert.equal(up.params.st, 'ignorado');
+  assert.match(up.params.mot, /sem pagamento há mais de 60 dias/);
+  const novo = falso(naoAchado({ status: 'recebido', dias: 5 }));
+  await Fluxo.reavaliarPendentes({ Pg: novo, Protheus: falso() }, 'b2c', { corte: 1001 });
+  assert.equal(novo.chamadas.find((c) => /SET status_desde/.test(c.sql)).params.st, 'recebido');
+});
+
+test('o mesmo "não encontrado" não repete no log a cada ciclo', async (t) => {
+  dublar(t, { pedido: null });
+  const Pg = falso(naoAchado({ status: 'bloqueado' }));
+  await Fluxo.reavaliarPendentes({ Pg, Protheus: falso() }, 'b2c', { corte: 1001 });
+  const mot = Pg.chamadas.find((c) => /SET status_desde/.test(c.sql)).params.mot;
+  const Pg2 = falso(naoAchado({ status: 'bloqueado', motivo: mot }));
+  await Fluxo.reavaliarPendentes({ Pg: Pg2, Protheus: falso() }, 'b2c', { corte: 1001 });
+  assert.equal(Pg.chamadas.filter((c) => /INTO tab_shopify_pedido_log/.test(c.sql)).length, 1);
+  assert.equal(Pg2.chamadas.filter((c) => /INTO tab_shopify_pedido_log/.test(c.sql)).length, 0);
+});
+
+test('aprovado que a loja não mostra não é enviado nem descartado', async (t) => {
+  dublar(t, { pedido: null });
+  const Pg = falso((sql) => (/status = 'aprovado'/.test(sql) ? [{ order_number: 1050, erro: null }] : []));
+  const Protheus = falso();
+  const r = await Fluxo.enviarAprovados({ Pg, Protheus }, 'b2c', { simular: false, corte: 1001 });
+  assert.deepEqual([r.erros, r.ignorados, r.enviados, insertsNaStaging(Protheus)], [1, 0, 0, 0]);
+  assert.ok(!Pg.chamadas.some((c) => /SET status_desde/.test(c.sql)));
+  assert.match(Pg.chamadas.find((c) => /SET erro = @e/.test(c.sql)).params.e, /não encontrado na loja/);
+});
+
+test('erro de envio repetido não enche o log', async (t) => {
+  dublar(t, { montar: mOk({ pronto: false, impedimentos: ['produto X bloqueado'] }) });
+  const Pg = falso((sql) => (/status = 'aprovado'/.test(sql) ? [{ order_number: 1050, erro: 'produto X bloqueado' }] : []));
+  await Fluxo.enviarAprovados({ Pg, Protheus: falso() }, 'b2c', { simular: false, corte: 1001 });
+  assert.equal(Pg.chamadas.filter((c) => /INTO tab_shopify_pedido_log/.test(c.sql)).length, 0);
+});
+
+test('as filas andam em rodízio: pedido velho parado não segura os novos', async (t) => {
+  dublar(t);
+  t.mock.method(Pedidos, 'buscarPorNumero', async () => { throw new Error('rede'); });
+  const Pg = falso(naoAchado({ status: 'recebido' }));
+  await Fluxo.reavaliarPendentes({ Pg, Protheus: falso() }, 'b2c', { corte: 1001 });
+  await Fluxo.enviarAprovados({ Pg, Protheus: falso() }, 'b2c', { simular: false, corte: 1001 });
+  assert.match(Pg.chamadas.find((c) => /status IN \('recebido'/.test(c.sql)).sql, /ORDER BY atualizado_em/);
+  assert.match(Pg.chamadas.find((c) => /status = 'aprovado'/.test(c.sql)).sql, /ORDER BY atualizado_em/);
+  // Quem deu erro também vai para o fim da fila.
+  assert.ok(Pg.chamadas.some((c) => /UPDATE tab_shopify_pedido\s+SET atualizado_em = NOW\(\)/.test(c.sql) && c.params.n === 1050));
+});
+
+test('a tag erp- só é gravada na B2C (o app da B2B não tem write_orders)', async (t) => {
+  dublar(t);
+  const Pg = falso((sql) => (/status = 'enviado' AND pedido_erp IS NULL/.test(sql) ? [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date() }] : []));
+  const Protheus = falso((sql) => (/COUNT\(\*\) linhas/.test(sql) ? [{ linhas: 1, com_numero: 1, pedido: '098765' }] : []));
+  const r = await Fluxo.conciliar({ Pg, Protheus }, 'b2b', {});
+  assert.deepEqual([r.confirmados, r.tags], [1, 0]);
+  assert.equal(Api.loja.mock.calls.length, 0);
+  assert.ok(!Pg.chamadas.some((c) => /tag_erp_em IS NULL/.test(c.sql)));
+});
