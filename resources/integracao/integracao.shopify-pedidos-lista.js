@@ -1,41 +1,83 @@
-// GET /integracao/shopify/pedidos — fila de pedidos da loja.
+// GET /integracao/shopify/pedidos?loja=b2b|b2c&status= — fila de pedidos das lojas.
 //
-// SÓ a permissão 8006 (Financeiro / Liberação Financeira) — a mesma de quem libera
-// pedido travado por crédito no Protheus. Decisão do usuário em 02/10: a fila não é
-// visível para mais ninguém, nem para a 8007 (somente-visualização). Pedido de
-// cliente parado por análise de crédito é informação sensível.
+// Perm 8006 (Liberação Financeira) vê tudo. Perm 8010 (equipe de cadastro) vê só os
+// pedidos parados à espera do cadastro do cliente no Protheus, sem os dados de
+// crédito: pedido parado por análise de crédito é informação sensível (decisão de
+// 02/10, mantida).
 
-const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([8006, 0]);
+const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([8006, 8010, 0]);
 const Fluxo = require('../../services/shopifyPedidoFluxo');
+const Ciclo = require('../../services/shopifyPedidoCiclo');
+const ShopifyApi = require('../../services/shopifyApi');
+const { temPerm } = require('../universidade/_perms');
 
-module.exports = (app) => ({
+const SO_FINANCEIRO = new Set(['cond_pag', 'forma_pag', 'credito_score', 'credito_resumo', 'decisao_motivo', 'decidido_por']);
+
+// O serviço Pg devolve cada coluna duas vezes (minúscula e MAIÚSCULA). A tela usa só
+// as minúsculas; as maiúsculas saem para o dado de crédito não sobrar na resposta de
+// quem não pode vê-lo.
+function linhaVisivel(linha, financeiro) {
+  const v = {};
+  for (const [k, val] of Object.entries(linha)) {
+    if (k !== k.toLowerCase()) continue;
+    if (!financeiro && SO_FINANCEIRO.has(k)) continue;
+    v[k] = val;
+  }
+  return v;
+}
+
+const rota = (app) => ({
   verb: 'get',
   route: '/shopify/pedidos',
   middlewares: [requirePerm(app)],
 
   handler: async (req, res) => {
     const { Pg } = app.services;
-    const status = String(req.query.status || '').trim();
-    const limite = Math.min(Math.max(parseInt(req.query.limite, 10) || 100, 1), 500);
+    const loja = String(req.query.loja || '').trim();
+    if (loja && !ShopifyApi.LOJAS.includes(loja)) return res.status(400).json({ message: 'Loja inválida.' });
+    const limite = Math.min(Math.max(parseInt(req.query.limite, 10) || 200, 1), 500);
 
     try {
-      const filtro = status ? 'WHERE status = @st' : '';
+      const financeiro = await temPerm(Pg, req.user?.[0]?.id, [8006]);
+      const status = financeiro ? String(req.query.status || '').trim() : 'aguardando_cadastro';
+
       const linhas = await Pg.connectAndQuery(
-        `SELECT order_number, cnpj, cliente_erp, itens, valor, frete, cond_pag, forma_pag,
-                status, pedido_erp, erro, decidido_por, decisao_motivo, credito_score,
+        `SELECT loja, order_number, cnpj, cliente_erp, itens, valor, frete, cond_pag, forma_pag,
+                status, motivo, pedido_erp, erro, cadastro, cadastro_erro, cadastro_tentativas,
+                decidido_por, decisao_motivo, credito_score, credito_resumo,
                 TO_CHAR(recebido_em   AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') recebido,
+                TO_CHAR(status_desde  AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') status_desde,
                 TO_CHAR(decidido_em   AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') decidido,
                 TO_CHAR(enviado_em    AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') enviado,
                 TO_CHAR(confirmado_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') confirmado,
-                EXTRACT(EPOCH FROM (NOW() - enviado_em))/3600 horas_desde_envio
-           FROM tab_shopify_pedido ${filtro}
+                TO_CHAR(cancelado_loja_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') cancelado_loja,
+                ROUND((EXTRACT(EPOCH FROM (NOW() - status_desde)) / 3600)::numeric, 1)::float horas_no_status,
+                ROUND((EXTRACT(EPOCH FROM (NOW() - enviado_em)) / 3600)::numeric, 1)::float horas_desde_envio
+           FROM tab_shopify_pedido
+          WHERE (@loja::text IS NULL OR loja = @loja)
+            AND (@st::text IS NULL OR status = @st)
           ORDER BY recebido_em DESC LIMIT @lim`,
-        status ? { st: status, lim: limite } : { lim: limite });
+        { loja: loja || null, st: status || null, lim: limite });
 
-      return res.json({ ...(await Fluxo.panorama({ Pg })), pedidos: linhas });
+      const pedidos = linhas.map((l) => linhaVisivel(l, financeiro));
+
+      const config = {};
+      for (const l of ShopifyApi.LOJAS) {
+        config[l] = { ...Ciclo.config(l), credencial: ShopifyApi.loja(l).configurado() };
+      }
+
+      return res.json({
+        financeiro,
+        config,
+        panorama: financeiro ? await Fluxo.panorama({ Pg }, loja || null) : null,
+        pedidos
+      });
     } catch (err) {
       console.error('Erro shopify/pedidos:', err);
       return res.status(500).json({ message: 'Erro ao ler a fila: ' + err.message });
     }
   }
 });
+
+module.exports = rota;
+module.exports.linhaVisivel = linhaVisivel;
