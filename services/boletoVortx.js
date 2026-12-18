@@ -10,9 +10,10 @@
 //     O titulo so entra no fluxo de boletos quando o financeiro CONFIRMA o
 //     borderô, depois que a DelMonte confirmar o recebimento do arquivo
 //     (POST /financeiro/boleto-310-confirmar). Ate la nao sai PDF nem disparo.
-//   - O campo livre leva agencia e conta COM digito. O SA6 nao tem o digito da
-//     agencia (A6_DVAGE vazio): 0001-9 vem do manual e confere com o modulo 11.
-//     O da conta (4) e' o A6_DVCTA. Os dois ficam aqui, com override por .env.
+//   - O campo livre leva a agencia em 4 posicoes SEM digito ("0001") e a conta
+//     COM digito (A6_DVCTA = 4). Conferido em 18/12/2026 contra um boleto
+//     emitido pela propria Vortx (PED/098595/03): a leitura antiga "0001-9 ->
+//     0019" gerava linha diferente da registrada. Override por .env.
 //
 // Override por .env (sem deploy):
 //   BANCO_310_AGENCIA / _AGENCIA_DV / _CONTA / _CONTA_DV / _CARTEIRA
@@ -51,7 +52,7 @@ function config() {
     nome: 'Vortx DTVM',
     nomeCurto: 'Vortx',
     agencia: env('BANCO_310_AGENCIA') || '0001',
-    agenciaDv: env('BANCO_310_AGENCIA_DV') || '9',
+    agenciaDv: env('BANCO_310_AGENCIA_DV'),          // vazio: a Vortx nao usa digito de agencia
     conta: env('BANCO_310_CONTA') || '11974615',
     contaDv: env('BANCO_310_CONTA_DV') || '4',
     carteira: env('BANCO_310_CARTEIRA') || '021',
@@ -78,8 +79,8 @@ function coordenadas({ agencia, conta } = {}) {
 
 /**
  * Dados efetivos do boleto (mesmo formato do PortadorCessao.dadosBoleto), com o
- * layout da ficha: "Agencia / Cod. Beneficiario" = 0001-9/11974615-4 (manual,
- * p. 24) e carteira impressa 21 (a do nosso numero).
+ * layout da ficha como a Vortx emite: "Agencia / Cod. Beneficiario" =
+ * "1 / 11974615-4" e carteira impressa 21 (a do nosso numero).
  */
 function dadosBoleto({ agencia, conta } = {}) {
   const c = config();
@@ -92,7 +93,7 @@ function dadosBoleto({ agencia, conta } = {}) {
     // Multa e mora que a remessa mandou a Vortx (ver cabecalho). Impressas na ficha.
     regrasCobranca: { estilo: 'vortx', multaPct: c.multaPct, jurosMesPct: c.jurosMesPct },
     pdf: {
-      agenciaImpressa: `${c.agencia}-${c.agenciaDv}`,
+      agenciaImpressa: String(Number(c.agencia)) + (c.agenciaDv ? `-${c.agenciaDv}` : ''),
       codigoBeneficiario: `${c.conta}-${c.contaDv}`,
       carteiraImpressa: String(Number(c.carteira))
     }

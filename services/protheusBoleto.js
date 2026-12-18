@@ -75,7 +75,7 @@ async function linhaDigitavel(opts) {
   // recusa — o digito seria chute e o boleto sairia impagavel.
   let agenciaDv = trim(opts.agenciaDv);
   let contaDv = trim(opts.contaDv);
-  if (banco === BoletoVortx.BANCO && (!agenciaDv || !contaDv)) {
+  if (banco === BoletoVortx.BANCO && !contaDv) {
     const co = BoletoVortx.coordenadas({ agencia: opts.agencia, conta: opts.conta });
     if (!co) {
       return {

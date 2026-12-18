@@ -33,7 +33,14 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(ex.linhaDigitavel, '31090.01903 00000.026005 00000.572156 1 39330000283743');
   assert.strictEqual(ex.codigoBarras.slice(19), '0019' + '0000000260' + '00000057215');
 
-  // Sem os digitos a linha sairia com campo livre errado e sem reclamar: recusa.
+  // 🔴 Boleto EMITIDO PELA VORTX (18/12/2026, PED/098595/03, NN 00010008966-1,
+  // venc. 11/01/2027 = E1_VENCREA, R$ 2.990,01): agencia "0001" SEM digito.
+  const real = L.calcular({ banco: '310', agencia: '0001', conta: '11974615', contaDv: '4',
+    nossoNumero: '00010008966', valor: 2990.01, vencimento: '20270111' });
+  assert.strictEqual(real.linhaDigitavel, '31090.00103 11974.615400 00100.089663 1 16880000299001');
+  assert.strictEqual(L.formatarNossoNumero('310', '00010008966'), '00010008966-1');
+
+  // Sem o digito da conta a linha sairia com campo livre errado e sem reclamar: recusa.
   assert.throws(() => L.calcular({ banco: '310', agencia: '0001', conta: '11974615', nossoNumero: '00010008878',
     valor: 10, vencimento: '20270512' }), /digito/i);
 
@@ -47,9 +54,9 @@ const BoletoVortx = R('services/boletoVortx.js');
   const lin = await ProtheusBoleto.linhaDigitavel({ banco: '310', agencia: '0001', conta: '11974615',
     nossoNumero: '00010008878', valor: 5086.63, vencimento: '20270512' });
   assert.ok(lin.ok, JSON.stringify(lin.body));
-  assert.strictEqual(lin.body.linha_digitavel, '31090.01903 11974.615400 00100.088780 1 18090000508663');
+  assert.strictEqual(lin.body.linha_digitavel.slice(0, 38), '31090.00103 11974.615400 00100.088780 ');
   assert.strictEqual(lin.body.carteira, '021');
-  assert.strictEqual(lin.body.codigo_barras.slice(19, 23), '0019');
+  assert.strictEqual(lin.body.codigo_barras.slice(19, 23), '0001');
   assert.strictEqual(lin.body.codigo_barras.slice(23, 33), '0119746154');
 
   // Conta que nao e' a cadastrada: nao calcula (o DV seria chute).
@@ -64,7 +71,7 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(bko.cessao, false);
   assert.strictEqual(bko.banco, '310');
   assert.strictEqual(bko.carteira, '021');
-  assert.strictEqual(bko.pdf.agenciaImpressa, '0001-9');
+  assert.strictEqual(bko.pdf.agenciaImpressa, '1');                   // a Vortx imprime "1 / 11974615-4"
   assert.strictEqual(bko.pdf.codigoBeneficiario, '11974615-4');
   // Itau/Santander continuam sem layout proprio.
   assert.strictEqual(PortadorCessao.dadosBoleto({ banco: '341', agencia: '0298', conta: '25776' }).pdf, undefined);
@@ -79,22 +86,24 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(op.beneficiario.nome, BENEF.nome);               // beneficiario = Gnatus (decisao 24/11)
   assert.strictEqual(op.beneficiarioFinal, null);
   assert.strictEqual(op.nossoNumero, '00010008878-9');
-  assert.strictEqual(op.agencia, '0001-9');
+  assert.strictEqual(op.agencia, '1');
   assert.strictEqual(op.codigoBeneficiario, '11974615-4');
   assert.strictEqual(op.carteira, '21');
   assert.strictEqual(op.linhaDigitavel, lin.body.linha_digitavel);
   const pdf = await BoletoPdf.gerarBoletoPdf(op);
   assert.ok(Buffer.isBuffer(pdf) && pdf.slice(0, 4).toString() === '%PDF');
 
-  // ---- 5.1) Gabarito do Diego (R44, handoff 25/11/2026 15:31): os 6 titulos ----
-  // dos borderôs 001523 e 001524, pelo vencimento REGISTRADO (E1_VENCREA).
+  // ---- 5.1) Os 6 titulos dos borderôs 001523 e 001524 (handoff do Diego,
+  // 25/11/2026 15:31), pelo vencimento REGISTRADO (E1_VENCREA). O R44 dava
+  // "31090.01903" (agencia 0019); corrigido para "0001" pelo boleto real da
+  // Vortx de 18/12 — os campos 2, 3 e 5 sao os mesmos do R44, mudam o 1 e o DV.
   const GABARITO = [
-    ['00010008877', 5557.01, '20270709', '31090.01903 11974.615400 00100.088772 7 18670000555701'],
-    ['00010008878', 5086.63, '20270512', '31090.01903 11974.615400 00100.088780 1 18090000508663'],
-    ['00010008879', 2535.76, '20271227', '31090.01903 11974.615400 00100.088798 1 20380000253576'],   // VENCTO 25/12
-    ['00010008880', 4083.35, '20270520', '31090.01903 11974.615400 00100.088806 3 18170000408335'],
-    ['00010008881', 3500.00, '20270111', '31090.01903 11974.615400 00100.088814 9 16880000350000'],   // VENCTO 10/01
-    ['00010008882', 2425.00, '20270105', '31090.01903 11974.615400 00100.088822 4 16820000242500']
+    ['00010008877', 5557.01, '20270709', '31090.00103 11974.615400 00100.088772 5 18670000555701'],
+    ['00010008878', 5086.63, '20270512', '31090.00103 11974.615400 00100.088780 1 18090000508663'],
+    ['00010008879', 2535.76, '20271227', '31090.00103 11974.615400 00100.088798 1 20380000253576'],   // VENCTO 25/12
+    ['00010008880', 4083.35, '20270520', '31090.00103 11974.615400 00100.088806 1 18170000408335'],
+    ['00010008881', 3500.00, '20270111', '31090.00103 11974.615400 00100.088814 7 16880000350000'],   // VENCTO 10/01
+    ['00010008882', 2425.00, '20270105', '31090.00103 11974.615400 00100.088822 2 16820000242500']
   ];
   for (const [nn, valor, venc, linha] of GABARITO) {
     const g = await ProtheusBoleto.linhaDigitavel({ banco: '310', agencia: '0001', conta: '11974615', nossoNumero: nn, valor, vencimento: venc });
@@ -177,9 +186,9 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(semOk.body.codigo_erro, 'CONFIRMACAO_OBRIGATORIA');
   assert.ok(!pgLog.some((q) => /INSERT/.test(q.sql)));
 
-  const real = await chamar({ bordero: '001524', simular: false, confirmado_delmonte: true });
-  assert.strictEqual(real.code, 200, JSON.stringify(real.body));
-  assert.strictEqual(real.body.confirmados, 2);
+  const conf = await chamar({ bordero: '001524', simular: false, confirmado_delmonte: true });
+  assert.strictEqual(conf.code, 200, JSON.stringify(conf.body));
+  assert.strictEqual(conf.body.confirmados, 2);
   const insLote = pgLog.find((q) => /INSERT INTO tab_boleto_envio_lote\s*\(/.test(q.sql));
   assert.strictEqual(insLote.p.bcod, '310');
   const insRet = pgLog.filter((q) => /INSERT INTO tab_boleto_envio_lote_retorno/.test(q.sql));

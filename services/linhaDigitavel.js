@@ -123,16 +123,22 @@ function campoLivreBradesco({ agencia, conta, nossoNumero, carteira }) {
 
 // Campo livre Vortx DTVM 310 (Grafeno; cobranca em garantia da DelMonte) —
 // manual "Banco 310 - V1.1", p. 20-24:
-//   1-4    Agencia COM digito (agencia 0001-9 -> "0019")
+//   1-4    Agencia (4 posicoes)
 //   5-14   Conta COM digito (10, zeros a esquerda)
 //   15-25  Nosso Numero (11 digitos, SEM o DV)
 // ✅ Validado contra o exemplo do manual: 31090.01903 00000.026005 00000.572156 1
-//    39330000283743 (o mesmo que o COBR001 R44 do Diego reproduz).
-// Os digitos sao obrigatorios: o SA6 nao tem o da agencia (A6_DVAGE vazio) e,
-// sem eles, a linha sairia com outro campo livre sem dar erro.
+//    39330000283743 (bloco da agencia "0019").
+// 🔴 18/12/2026 — boleto EMITIDO PELA VORTX para um titulo nosso (PED/098595/03,
+//    docs/financeiro/Del Monte/NetFactorBoleto...pdf): 31090.00103 11974.615400
+//    00100.089663 1 16880000299001. O bloco da agencia e' "0001", SEM digito —
+//    a leitura "0001-9 -> 0019" (nossa e do COBR001 R44) estava errada e gerava
+//    uma linha diferente da registrada. O agenciaDv agora e' opcional e so
+//    entra quando informado (o exemplo do manual continua reproduzivel).
+// O digito da CONTA e' obrigatorio: sem ele a linha sairia com outro campo
+// livre sem dar erro.
 function campoLivreVortx({ agencia, agenciaDv, conta, contaDv, nossoNumero }) {
-  if (!onlyDigits(agenciaDv) || !onlyDigits(contaDv)) {
-    throw new Error('Banco 310: faltam o digito da agencia e/ou da conta (vao no campo livre).');
+  if (!onlyDigits(contaDv)) {
+    throw new Error('Banco 310: falta o digito da conta (vai no campo livre).');
   }
   return pad(onlyDigits(agencia) + onlyDigits(agenciaDv), 4)
     + pad(onlyDigits(conta) + onlyDigits(contaDv), 10)
