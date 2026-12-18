@@ -1,8 +1,12 @@
 // Ciclo do fluxo de pedidos de uma loja Shopify → Protheus (SZ6010).
 //
-// Uma rodada: lê os pedidos dos últimos 7 dias → registra os novos → reavalia os
+// Uma rodada: lê os pedidos alterados nos últimos dias → registra os novos → reavalia os
 // pendentes → (B2C) cadastra clientes novos pelo REST → envia os aprovados à staging
 // → confere o número devolvido pelo Protheus → manda os alertas.
+//
+// Cada etapa é isolada: a que falha vai para `erros` e as outras seguem. Com a loja fora
+// do ar, reavaliar e enviar são puladas (dariam o mesmo erro em cada pedido). Três rodadas
+// do agendador seguidas com erro mandam um e-mail; outro só depois de voltar ao normal.
 //
 // Chaves do .env por loja (b2b = SHOPIFY_PEDIDOS_*, b2c = SHOPIFY_B2C_PEDIDOS_*):
 //   *_ATIVO=1     liga a rodada do agendador (padrão: desligado)
@@ -32,6 +36,30 @@ function config(loja, env = process.env) {
   };
 }
 
+// Janela de leitura: do último pedido registrado até hoje, com folga. Depois de uma parada
+// longa (férias, VPS fora) nada fica para trás. 60 dias é o máximo que a loja mostra.
+const DIAS_MINIMO = 7;
+const DIAS_MAXIMO = 60;
+async function diasDeLeitura(Pg, loja) {
+  const ultimo = (await Pg.connectAndQuery(
+    `SELECT MAX(recebido_em) ultimo FROM tab_shopify_pedido WHERE loja = @loja`, { loja }))[0]?.ultimo;
+  if (!ultimo) return DIAS_MAXIMO;
+  const parado = Math.floor((Date.now() - new Date(ultimo).getTime()) / 86400000) + 1;
+  return Math.min(Math.max(parado, DIAS_MINIMO), DIAS_MAXIMO);
+}
+
+const RODADAS_ATE_AVISAR = 3;
+const falhas = {};
+async function acompanharFalhas(loja, erros, emails) {
+  if (!erros.length) { delete falhas[loja]; return; }
+  const f = falhas[loja] || (falhas[loja] = { seguidas: 0, avisado: false });
+  f.seguidas++;
+  if (f.avisado || f.seguidas < RODADAS_ATE_AVISAR) return;
+  try {
+    f.avisado = await Alertas.avisarFalha({ loja, rodadas: f.seguidas, erros }, { emails });
+  } catch (e) { console.error(`[shopify-pedidos] aviso de falha da ${loja}:`, e.message); }
+}
+
 const rodando = {};
 
 async function rodar(services, loja, { origem = 'CRON', manual = false, env = process.env } = {}) {
@@ -47,9 +75,16 @@ async function rodar(services, loja, { origem = 'CRON', manual = false, env = pr
     const { Pg } = services;
     const opc = { origem, corte: cfg.corte };
 
-    const lidos = await Pedidos.listarDesde(loja, { dias: 7 });
     const novos = [];
     const erros = [];
+    const etapa = async (nome, fazer) => {
+      try { return await fazer(); } catch (e) { erros.push(`${nome}: ${e.message}`); return null; }
+    };
+
+    const lista = await etapa('ler a loja', async () =>
+      Pedidos.listarDesde(loja, { dias: await diasDeLeitura(Pg, loja) }));
+    const lidos = lista ? lista.pedidos : [];
+    if (lista?.truncado) erros.push(`ler a loja: lista cortada em ${lidos.length} pedidos: há mais pedidos do que o ciclo lê`);
     for (const p of lidos) {
       try {
         const r = await Fluxo.registrar(services, loja, p, opc);
@@ -59,13 +94,18 @@ async function rodar(services, loja, { origem = 'CRON', manual = false, env = pr
       }
     }
 
-    const reavaliados = await Fluxo.reavaliarPendentes(services, loja, opc);
+    const reavaliados = lista && await etapa('reavaliar', () => Fluxo.reavaliarPendentes(services, loja, opc));
+    if (reavaliados?.erros) erros.push(`reavaliar: erro em ${reavaliados.erros} pedido(s), ver o histórico de cada um`);
     const cadastro = cfg.cadastroAtivo
-      ? await Fluxo.cadastrarPendentes({ Pg }, loja, { simular, origem })
+      ? await etapa('cadastrar clientes', () => Fluxo.cadastrarPendentes({ Pg }, loja, { simular, origem }))
       : null;
-    const envio = await Fluxo.enviarAprovados(services, loja, { simular, origem, corte: cfg.corte });
-    const conciliacao = await Fluxo.conciliar(services, loja, { origem });
-    const alertas = await Alertas.enviarPendentes({ Pg }, { emails: env.SHOPIFY_PEDIDOS_ALERTA_EMAILS });
+    const envio = lista && await etapa('enviar', () => Fluxo.enviarAprovados(services, loja, { simular, origem, corte: cfg.corte }));
+    const conciliacao = await etapa('conferir no Protheus', () => Fluxo.conciliar(services, loja, { origem }));
+    if (conciliacao?.erros) erros.push(`conferir no Protheus: ${conciliacao.detalhes.join('; ')}`);
+    const emails = env.SHOPIFY_PEDIDOS_ALERTA_EMAILS;
+    const alertas = await etapa('mandar os alertas', () => Alertas.enviarPendentes({ Pg }, { emails }));
+    // Na rodada manual quem clicou já vê o erro na tela.
+    if (!manual) await acompanharFalhas(loja, erros, emails);
 
     return { loja, simular, lidos: lidos.length, novos, erros, reavaliados, cadastro, envio, conciliacao, alertas };
   } finally {

@@ -132,44 +132,65 @@ async function jaEnviado(Protheus, orderNumber, loja = 'b2b') {
   return { linhas: Number(r[0]?.n || 0), pedidoErp: trim(r[0]?.pedido) };
 }
 
-// Grava as linhas do pedido. Uma por item, como o portal faz.
+// Todas as linhas num comando só, e só se não houver nenhuma linha deste pedido.
+//   - Um INSERT por item deixaria o pedido pela metade se a conexão caísse no meio, e a
+//     rotina do ERP, que lê a tabela a qualquer momento, criaria o pedido incompleto.
+//   - O services/protheus.js repete o comando sozinho quando a conexão cai, mesmo que ele
+//     já tenha valido no servidor: o NOT EXISTS com trava impede a gravação em dobro.
+function comandoDeGravacao(pedido) {
+  const params = {
+    cnpj: soDig(pedido.cnpj),
+    id: idStaging(pedido.orderNumber, pedido.loja || 'b2b'),
+    cond: trim(pedido.condPag),
+    forma: trim(pedido.formaPag),
+    tabela: trim(pedido.tabelaPreco),
+    transp: trim(pedido.transportadora),
+    clicod: trim(pedido.clienteErp),
+    // O portal manda o frete em TODAS as linhas do pedido (não rateado).
+    frete: num(pedido.frete)
+  };
+  const linhas = pedido.itens.map((it, i) => {
+    params[`produto${i}`] = trim(it.produto);
+    params[`qtd${i}`] = num(it.quantidade);
+    params[`preco${i}`] = num(it.preco);
+    return `(@produto${i}, @qtd${i}, @preco${i})`;
+  });
+  const sql =
+    `INSERT INTO ${TABELA}
+       (Z6_PRODUTO, Z6_QTDVEN, Z6_PRCVEN, Z6_VALOR, Z6_NUM, Z6_CNPJ, Z6_IDPORTAL,
+        Z6_ESTATUS, Z6_COND, Z6_FORMAPG, Z6_TABELA, Z6_TRANSP, Z6_CLICOD, Z6_FRETE)
+     SELECT v.produto, v.qtd, v.preco, 0, '', @cnpj, @id,
+            '', @cond, @forma, @tabela, @transp, @clicod, @frete
+       FROM (VALUES ${linhas.join(', ')}) v (produto, qtd, preco)
+      WHERE NOT EXISTS (SELECT 1 FROM ${TABELA} WITH (UPDLOCK, HOLDLOCK) WHERE Z6_IDPORTAL = @id)`;
+  return { sql, params };
+}
+
+// Grava o pedido (uma linha por item, como o portal faz) e confere que ficou inteiro.
 async function enviar(Protheus, pedido) {
   const erros = validar(pedido);
   if (erros.length) throw new Error(`pedido ${pedido.orderNumber} inválido: ${erros.join('; ')}`);
 
   const loja = pedido.loja || 'b2b';
-  const existente = await jaEnviado(Protheus, pedido.orderNumber, loja);
-  if (existente.linhas > 0) {
-    return { jaExistia: true, linhas: existente.linhas, pedidoErp: existente.pedidoErp };
+  const esperadas = pedido.itens.length;
+  const conferir = (achadas) => {
+    if (achadas !== esperadas) {
+      throw new Error(`a staging tem ${achadas} linha(s) do pedido ${pedido.orderNumber} e o pedido tem ${esperadas}: ` +
+        `conferir a SZ6010 (Z6_IDPORTAL ${idStaging(pedido.orderNumber, loja)}) antes de mandar de novo`);
+    }
+  };
+
+  const antes = await jaEnviado(Protheus, pedido.orderNumber, loja);
+  if (antes.linhas > 0) {
+    conferir(antes.linhas);
+    return { jaExistia: true, linhas: antes.linhas, pedidoErp: antes.pedidoErp };
   }
 
-  const cnpj = soDig(pedido.cnpj);
-  let gravadas = 0;
-  for (const it of pedido.itens) {
-    await Protheus.connectAndQuery(
-      `INSERT INTO ${TABELA}
-         (Z6_PRODUTO, Z6_QTDVEN, Z6_PRCVEN, Z6_VALOR, Z6_NUM, Z6_CNPJ, Z6_IDPORTAL,
-          Z6_ESTATUS, Z6_COND, Z6_FORMAPG, Z6_TABELA, Z6_TRANSP, Z6_CLICOD, Z6_FRETE)
-       VALUES
-         (@produto, @qtd, @preco, 0, '', @cnpj, @id,
-          '', @cond, @forma, @tabela, @transp, @clicod, @frete)`,
-      {
-        produto: trim(it.produto),
-        qtd: num(it.quantidade),
-        preco: num(it.preco),
-        cnpj,
-        id: idStaging(pedido.orderNumber, loja),
-        cond: trim(pedido.condPag),
-        forma: trim(pedido.formaPag),
-        tabela: trim(pedido.tabelaPreco),
-        transp: trim(pedido.transportadora),
-        clicod: trim(pedido.clienteErp),
-        // O portal manda o frete em TODAS as linhas do pedido (não rateado).
-        frete: num(pedido.frete)
-      });
-    gravadas++;
-  }
-  return { jaExistia: false, linhas: gravadas };
+  const { sql, params } = comandoDeGravacao(pedido);
+  await Protheus.connectAndQuery(sql, params);
+  const depois = await jaEnviado(Protheus, pedido.orderNumber, loja);
+  conferir(depois.linhas);
+  return { jaExistia: false, linhas: depois.linhas };
 }
 
 // Lê o número que a rotina do Protheus devolveu. Vazio = ainda não processou.
@@ -239,4 +260,4 @@ async function conferirProdutos(Protheus, codigos) {
   };
 }
 
-module.exports = { conferirProdutos, OFFSET, TETO_NUMERO, OFFSET_SHOPIFY, enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, idStaging, numeroDoPedido, TABELA };
+module.exports = { comandoDeGravacao, conferirProdutos, OFFSET, TETO_NUMERO, OFFSET_SHOPIFY, enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, idStaging, numeroDoPedido, TABELA };

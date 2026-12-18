@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const S = require('../services/protheusPedidoStaging');
+const { stagingComMemoria } = require('./apoio/lojaFalsa');
 
 function protheusFalso(mapa) {
   const chamadas = [];
@@ -41,16 +42,56 @@ test('loja desconhecida é recusada', () => {
   assert.ok(S.validar({ ...pedidoOk, loja: 'b2x' }).includes('loja desconhecida: b2x'));
 });
 
+const tresItens = { ...pedidoOk, loja: 'b2c', orderNumber: 1001, frete: 12.5, itens: [
+  { produto: '008273', quantidade: 1, preco: 100 },
+  { produto: '005519', quantidade: 2, preco: 49.9 },
+  { produto: '008420', quantidade: 3, preco: 10 }] };
+
 test('enviar da B2C grava com o id 700000 + n', async () => {
-  const P = protheusFalso({ 'COUNT(*)': [{ n: 0, pedido: '' }] });
+  const P = stagingComMemoria();
   const r = await S.enviar(P, { ...pedidoOk, loja: 'b2c', orderNumber: 1001 });
-  const inserts = P.chamadas.filter((c) => /INSERT INTO MURO\.dbo\.SZ6010/.test(c.sql));
-  assert.equal(inserts.length, 1);
-  assert.equal(inserts[0].params.id, 701001);
-  assert.equal(P.chamadas[0].params.id, 701001);      // a checagem de "já enviado" olha a faixa certa
-  assert.equal(r.linhas, 1);
+  assert.deepEqual(P.tab.map((l) => l.id), [701001]);
+  assert.deepEqual([r.jaExistia, r.linhas], [false, 1]);
 });
 
+// A rotina do Protheus lê a staging a qualquer momento: uma linha por comando deixaria o
+// pedido pela metade se ela passasse (ou a conexão caísse) no meio.
+test('pedido de vários itens entra inteiro num comando só', async () => {
+  const P = stagingComMemoria();
+  const r = await S.enviar(P, tresItens);
+  assert.equal(P.inserts.length, 1);
+  assert.deepEqual(P.tab.map((l) => [l.produto, l.qtd, l.preco, l.frete]),
+    [['008273', 1, 100, 12.5], ['005519', 2, 49.9, 12.5], ['008420', 3, 10, 12.5]]);
+  assert.equal(r.linhas, 3);
+});
+
+test('comando repetido pela reconexão não duplica as linhas', async () => {
+  const P = stagingComMemoria({ quedas: 1 });
+  const r = await S.enviar(P, tresItens);
+  assert.equal(P.tab.length, 3);
+  assert.equal(r.linhas, 3);
+});
+
+test('pedido que já está inteiro na staging não é gravado de novo', async () => {
+  const P = stagingComMemoria();
+  await S.enviar(P, tresItens);
+  const r = await S.enviar(P, tresItens);
+  assert.deepEqual([r.jaExistia, r.linhas, P.tab.length], [true, 3, 3]);
+});
+
+test('linhas na staging em número diferente do pedido é erro, não "já enviado"', async () => {
+  const P = stagingComMemoria({ linhas: [{ id: 701001, produto: '008273', qtd: 1, preco: 100, num: '' }] });
+  await assert.rejects(S.enviar(P, tresItens),
+    /a staging tem 1 linha\(s\) do pedido 1001 e o pedido tem 3: conferir a SZ6010 \(Z6_IDPORTAL 701001\)/);
+  assert.equal(P.tab.length, 1);
+});
+
+test('gravação que não deixou todas as linhas é erro', async () => {
+  const P = stagingComMemoria();
+  const original = P.connectAndQuery;
+  P.connectAndQuery = async (sql, p) => (/INSERT/.test(sql) ? [] : original(sql, p));
+  await assert.rejects(S.enviar(P, tresItens), /a staging tem 0 linha\(s\)/);
+});
 test('lerRetorno e jaEnviado olham a faixa da loja', async () => {
   const P = protheusFalso({ 'COUNT(*)': [{ n: 0, linhas: 0, com_numero: 0, pedido: '' }] });
   await S.jaEnviado(P, 1001, 'b2c');

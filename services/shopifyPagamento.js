@@ -44,7 +44,9 @@ function resolver(gateway, valor) {
     return { ok: false, motivo: `forma de pagamento "${gateway}" não está no de-para` };
   }
 
-  const faixa = doGateway.find((t) => v >= t.min && v <= t.max);
+  // As faixas são em reais inteiros (600–899): R$ 899,90 é da faixa de 899.
+  const reais = Math.floor(v);
+  const faixa = doGateway.find((t) => reais >= t.min && reais <= t.max);
   if (faixa) {
     return {
       ok: true, cond: faixa.cond, forma: faixa.forma,
@@ -81,7 +83,7 @@ const TABELA_APP = [
 
 function resolverApp(pagamentoErp) {
   const partes = (pagamentoErp && pagamentoErp.partes) || [];
-  const exigeCredito = partes.some((p) => p.tipo === 'boleto' || p.tipo === 'financiamento' || p.origem === 'manual');
+  const exigeCredito = partes.some((p) => p.tipo === 'boleto' || p.tipo === 'financiamento' || p.origem !== 'site');
   if (partes.length !== 1) {
     return { ok: false, exigeCredito, motivo: `pagamento em ${partes.length} partes: o pedido do ERP aceita uma condição só (Q2, Financeiro)` };
   }

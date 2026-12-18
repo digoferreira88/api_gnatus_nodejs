@@ -84,24 +84,26 @@ async function buscarPorNumero(loja, numero) {
 
 const dataISO = (d) => d.toISOString().slice(0, 10);
 
-// Pedidos criados nos últimos `dias`, campos leves, do mais antigo para o mais novo.
-async function listarDesde(loja, { dias = 7, max = 500, agora = new Date() } = {}) {
+// Pedidos ALTERADOS nos últimos `dias` (todo pedido novo entra nisso), campos leves. Pela
+// data de criação, o cancelado ou reembolsado semanas depois da compra nunca seria visto.
+async function listarDesde(loja, { dias = 7, max = 5000, agora = new Date() } = {}) {
   const desde = new Date(agora.getTime() - dias * 86400000);
-  const q = `created_at:>=${dataISO(desde)}`;
+  const q = `updated_at:>=${dataISO(desde)}`;
   const todos = [];
   let depois = null;
-  while (todos.length < max) {
+  let temMais = true;
+  while (temMais && todos.length < max) {
     const d = await Api.loja(loja).gql(
       `query($q: String!, $depois: String) {
-         orders(first: 100, after: $depois, query: $q, sortKey: CREATED_AT) {
+         orders(first: 100, after: $depois, query: $q, sortKey: UPDATED_AT) {
            nodes { ${CAMPOS_LEVES} } pageInfo { hasNextPage endCursor } } }`,
       { q, depois });
     const pagina = d?.orders;
     todos.push(...(pagina?.nodes || []));
-    if (!pagina?.pageInfo?.hasNextPage) break;
-    depois = pagina.pageInfo.endCursor;
+    temMais = !!pagina?.pageInfo?.hasNextPage;
+    depois = pagina?.pageInfo?.endCursor;
   }
-  return todos.slice(0, max);
+  return { pedidos: todos.slice(0, max), truncado: temMais || todos.length > max };
 }
 
 // Monta o pedido pronto para a staging, com tudo que impede o envio explicitado, e o
@@ -115,8 +117,9 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
   // O frete que o cliente pagou: o totalShippingPriceSet ignora frete grátis e cupom.
   const frete = num(pedido?.currentShippingPriceSet?.shopMoney?.amount);
   const desconto = num(pedido?.totalDiscountsSet?.shopMoney?.amount);
-  const gateway = (pedido.paymentGatewayNames || [])[0] || '';
-  const pago = trim(pedido.displayFinancialStatus).toUpperCase() === 'PAID';
+  const gateways = (pedido.paymentGatewayNames || []).map(trim).filter(Boolean);
+  const gateway = gateways[0] || '';
+  const situacao = trim(pedido.displayFinancialStatus).toUpperCase();
   const tags = pedido.tags || [];
   const cancelado = !!pedido.cancelledAt;
 
@@ -136,8 +139,8 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
   const base = {
     loja, numero, nome: pedido.name, shopifyId: trim(pedido.id),
     confirmacao: trim(pedido.confirmationNumber), criadoEm: pedido.createdAt,
-    situacaoFinanceira: pedido.displayFinancialStatus,
-    gateway, pago, tags, total, frete, desconto, documento, pagamentoErp, entrega,
+    situacaoFinanceira: situacao,
+    gateway, gateways, tags, total, frete, desconto, documento, pagamentoErp, entrega,
     freteInfo: (pedido?.shippingLines?.nodes || []).map((s) => ({
       titulo: trim(s.title), codigo: trim(s.code), origem: trim(s.source),
       valor: num(s?.originalPriceSet?.shopMoney?.amount)
@@ -210,8 +213,12 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
   if (pagamentoErp && !pagamentoErp.erro) {
     pagamento = Pagamento.resolverApp(pagamentoErp);
     if (!pagamento.ok) impedimentos.push(pagamento.motivo);
-  } else if (!pagamentoErp && trim(gateway).toLowerCase() !== 'manual') {
-    pagamento = Pagamento.resolver(gateway, total);
+  } else if (!pagamentoErp && gateway.toLowerCase() !== 'manual') {
+    // A tabela de gateway e faixa de valor é da B2B. As formas do checkout da B2C (Q5) e as
+    // condições delas (Q2) ainda não foram definidas: o pedido para, não adivinhamos.
+    pagamento = loja === 'b2c'
+      ? { ok: false, motivo: `forma de pagamento do site "${gateway || '(vazia)'}" ainda sem condição definida para a loja B2C (Q2/Q5, Financeiro)` }
+      : Pagamento.resolver(gateway, total);
     pagamentoGateway = pagamento;
     if (!pagamento.ok) impedimentos.push(pagamento.motivo);
   }
@@ -241,7 +248,7 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
   }
 
   const destino = Regras.decidirDestino({
-    loja, numero, corte, tags, cancelado, pago, gateway, pagamentoErp, pagamentoGateway,
+    loja, numero, corte, tags, cancelado, situacao, gateways, pagamentoErp, pagamentoGateway,
     clienteFaltando, impedimentos
   });
 

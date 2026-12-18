@@ -1367,7 +1367,7 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 - ⚠️ **Faro em produção pendente**: `services/bureau/faro.js` pronto, mas falta publicar o workflow real (serasa/bigdatacorp) + exemplo de `output_data` p/ o normalizador. Doc `docs/pendencia-faro-workflow-producao.md`. **Quod** é a fonte estável
 
 ### 4.24 Shopify — pedidos das lojas B2B e B2C → Protheus (SZ6010)
-- **Ciclo**: [services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), uma rodada por loja: lê os pedidos dos últimos 7 dias → registra os novos em `tab_shopify_pedido` (chave `loja` + `order_number`, migration 158) → reavalia os pendentes → (B2C) cadastra cliente novo pelo REST `/Cliente/incluir` do Diego → envia os aprovados à staging `MURO.dbo.SZ6010` → confere o `Z6_NUM` devolvido → e-mail de alertas.
+- **Ciclo**: [services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), uma rodada por loja: lê os pedidos alterados nos últimos dias (7, ou mais se a integração ficou parada; até 60, que é o que a loja mostra ao app) → registra os novos em `tab_shopify_pedido` (chave `loja` + `order_number`, migration 158) → reavalia os pendentes → (B2C) cadastra cliente novo pelo REST `/Cliente/incluir` do Diego → envia os aprovados à staging `MURO.dbo.SZ6010` → confere o `Z6_NUM` devolvido → e-mail de alertas.
 - **Faixa na staging**: `Z6_IDPORTAL` = 500000 + nº do pedido (B2B) e 700000 + nº (B2C).
 - **Variáveis do `.env`** (todas opcionais; padrão = desligado e simulando):
 
@@ -1384,6 +1384,17 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 | `CRON_SHOPIFY_PEDIDOS` | Sobrescreve o cron (padrão `*/10 6-22 * * *`) |
 
 - A rodada manual pela tela roda mesmo com a loja desligada, mas sempre em simulação.
+- **Antes de gravar na SZ6010** o pedido é relido na loja. Aprovado pelo pagamento só vai se o pagamento continuar confirmado; aprovado pelo Financeiro só vai se for o mesmo pedido que foi aprovado (coluna `aprovado_foto`). Se mudou, volta para a fila com o motivo. As linhas entram num comando só e `linhas_enviadas` guarda quantas foram: o pedido só é confirmado com todas numeradas.
+- **Só a Getnet confirma pagamento sozinha.** Pago pelo "Marcar como pago" do painel da Shopify vai para a análise (perm 8006). Compra feita no checkout do site da B2C fica bloqueada até o Financeiro definir as condições.
+- **Alertas** ([services/shopifyPedidoAlertas.js](services/shopifyPedidoAlertas.js)): 2 h sem número do Protheus, pedido que entrou pela metade, pedido parado há 4 h úteis, cancelado ou reembolsado depois de ir ao ERP, e três rodadas automáticas seguidas com erro.
+
+**Para ligar uma loja de verdade:**
+1. Migrations 125, 126 e 158 aplicadas no banco, credencial da loja e `SHOPIFY_PEDIDOS_ALERTA_EMAILS` no `.env`.
+2. `..._CORTE` = próximo pedido da loja, `..._ATIVO=1` e `..._SIMULAR` sem definir. Acompanhar uns dias na tela o que seria gravado.
+3. ⚠️ **Antes de pôr `..._SIMULAR=0`, subir o `..._CORTE` para o próximo pedido.** Os pedidos aprovados durante a simulação continuam aprovados: com o corte antigo, todos iriam para o Protheus de uma vez, inclusive os que alguém já tenha digitado à mão. Com o corte novo, eles saem da fila como "anterior à integração". Os que estiverem em análise de crédito não podem mais ser aprovados: reprovar.
+4. `pm2 restart api --update-env` e acompanhar o primeiro pedido até o número do Protheus (15 a 40 min), conferindo itens, preço, frete e condição no ERP.
+
+Para parar: `..._ATIVO=0` e reiniciar. O que já está na SZ6010 continua sendo processado pelo Protheus.
 
 ---
 

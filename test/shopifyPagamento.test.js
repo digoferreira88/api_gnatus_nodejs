@@ -42,6 +42,18 @@ test('partes não têm de-para', () => {
 test('financiamento não tem de-para', () =>
   assert.equal(P.resolverApp(erp([{ tipo: 'financiamento', origem: 'manual', parcelas: 24 }])).ok, false));
 
+// A tabela de 30/09 está em reais inteiros (600–899). O centavo não pode cair no vão
+// entre uma faixa e a seguinte.
+test('valor com centavos fica na faixa do real inteiro', () => {
+  const cond = (g, v) => { const r = P.resolver(g, v); return r.ok ? r.cond : r.motivo; };
+  assert.equal(cond('Boleto 1x', 599.90), '400');
+  assert.equal(cond('Credit Credit Getnet', 599.99), '400');
+  assert.equal(cond('Credit Credit Getnet', 600), '401');
+  assert.equal(cond('Credit Credit Getnet', 3999.5), '404');
+  assert.match(cond('Boleto 1x', 600), /esse gateway vale para 300–599/);
+  assert.match(cond('Getnet Pix', 299.99), /esse gateway vale para/);
+});
+
 test('juros do cliente não têm regra', () =>
   assert.equal(P.resolverApp(erp([{ tipo: 'boleto', origem: 'manual', parcelas: 3, juros: 45 }])).motivo,
     'pagamento com juros do cliente sem regra no ERP (Q2, Financeiro)'));

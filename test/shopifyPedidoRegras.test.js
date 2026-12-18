@@ -14,8 +14,8 @@ const boleto6x = erpCom([parte({ formaId: 'boleto', tipo: 'boleto', origem: 'man
 const naoIntegra = erpCom([parte({ formaId: 'manual:dinheiro', tipo: 'manual', origem: 'manual', nome: 'Dinheiro', integra: false })]);
 
 const BASE = {
-  loja: 'b2c', numero: 1050, corte: 1001, tags: [], cancelado: false, pago: true,
-  gateway: 'manual', pagamentoErp: pixSite, pagamentoGateway: null, clienteFaltando: false, impedimentos: []
+  loja: 'b2c', numero: 1050, corte: 1001, tags: [], cancelado: false, situacao: 'PAID',
+  gateways: ['Getnet Pix'], pagamentoErp: pixSite, pagamentoGateway: null, clienteFaltando: false, impedimentos: []
 };
 function same(over, status, motivo) {
   const r = R.decidirDestino({ ...BASE, ...over });
@@ -86,8 +86,8 @@ test('cancelado → ignorado', () => same({ cancelado: true }, 'ignorado', 'canc
 test('forma que não integra → ignorado', () => same({ pagamentoErp: naoIntegra }, 'ignorado', 'forma de pagamento que não integra com a Gnatus'));
 test('sem corte não ignora por número', () => same({ corte: null, numero: 5 }, 'aprovado'));
 test('gateway manual sem _pagamento_erp → bloqueado', () =>
-  same({ pagamentoErp: null }, 'bloqueado', 'pedido do app sem pagamento estruturado (_pagamento_erp)'));
-test('gateway Manual com maiúscula também', () => same({ pagamentoErp: null, gateway: 'Manual' }, 'bloqueado'));
+  same({ pagamentoErp: null, gateways: ['manual'] }, 'bloqueado', 'pedido do app sem pagamento estruturado (_pagamento_erp)'));
+test('gateway Manual com maiúscula também', () => same({ pagamentoErp: null, gateways: ['Manual'] }, 'bloqueado'));
 test('_pagamento_erp ilegível → bloqueado', () => same({ pagamentoErp: { erro: '_pagamento_erp ilegível' } }, 'bloqueado', '_pagamento_erp ilegível'));
 test('cliente faltando na B2C → aguardando_cadastro', () =>
   same({ clienteFaltando: true }, 'aguardando_cadastro', 'cliente não cadastrado no Protheus'));
@@ -98,15 +98,44 @@ test('cliente faltando + impedimento → bloqueado com os dois motivos', () =>
 test('pix manual pago → aguardando_credito', () =>
   same({ pagamentoErp: pixManual }, 'aguardando_credito', 'pagamento manual: conferir o recebimento'));
 test('boleto → aguardando_credito', () =>
-  same({ pagamentoErp: boleto6x, pago: false }, 'aguardando_credito', 'boleto/financiamento: análise de crédito'));
-test('pix do site pago → aprovado; pendente → recebido', () => {
+  same({ pagamentoErp: boleto6x, situacao: 'PENDING' }, 'aguardando_credito', 'boleto/financiamento: análise de crédito'));
+test('pix do site pago → aprovado; pendente, autorizado ou expirado → recebido', () => {
   same({}, 'aprovado');
-  same({ pago: false }, 'recebido');
+  for (const situacao of ['PENDING', 'AUTHORIZED', 'EXPIRED']) same({ situacao }, 'recebido', 'aguardando a confirmação do pagamento');
 });
 test('checkout B2B boleto pelo gateway → aguardando_credito', () =>
-  same({ loja: 'b2b', gateway: 'Boleto 3x', pagamentoErp: null, pagamentoGateway: { ok: true, exigeCredito: true } }, 'aguardando_credito'));
+  same({ loja: 'b2b', gateways: ['Boleto 3x'], situacao: 'PENDING', pagamentoErp: null, pagamentoGateway: { ok: true, exigeCredito: true } }, 'aguardando_credito'));
 test('checkout B2B cartão pago → aprovado', () =>
-  same({ loja: 'b2b', gateway: 'Credit Credit Getnet', pagamentoErp: null, pagamentoGateway: { ok: true, exigeCredito: false } }, 'aprovado'));
+  same({ loja: 'b2b', gateways: ['Credit Credit Getnet'], pagamentoErp: null, pagamentoGateway: { ok: true, exigeCredito: false } }, 'aprovado'));
+
+// "Esperando pagamento" é só quem ainda vai pagar. Reembolsado, estornado ou pago em parte
+// não volta a PAID sozinho: em "recebido" o pedido ficaria esquecido, sem alerta.
+test('pix do site reembolsado, estornado ou pago em parte → bloqueado com a situação', () => {
+  same({ situacao: 'REFUNDED' }, 'bloqueado', 'reembolsado na loja (REFUNDED)');
+  same({ situacao: 'PARTIALLY_REFUNDED' }, 'bloqueado', 'reembolsado em parte na loja (PARTIALLY_REFUNDED)');
+  same({ situacao: 'VOIDED' }, 'bloqueado', 'pagamento anulado na loja (VOIDED)');
+  same({ situacao: 'PARTIALLY_PAID' }, 'bloqueado', 'pago só em parte na loja (PARTIALLY_PAID)');
+  same({ situacao: '' }, 'bloqueado', 'situação do pagamento desconhecida na loja (vazia)');
+});
+test('reembolsado não vai para a análise de crédito nem para o cadastro', () => {
+  same({ pagamentoErp: boleto6x, situacao: 'REFUNDED' }, 'bloqueado', 'reembolsado na loja (REFUNDED)');
+  same({ pagamentoErp: pixManual, situacao: 'PARTIALLY_REFUNDED' }, 'bloqueado');
+  same({ situacao: 'REFUNDED', clienteFaltando: true }, 'bloqueado');
+});
+test('boleto pago em parte segue na análise de crédito', () =>
+  same({ pagamentoErp: boleto6x, situacao: 'PARTIALLY_PAID' }, 'aguardando_credito'));
+
+// D9: só a Getnet confirma pagamento sozinha. "Marcar como pago" no painel da Shopify
+// também vira PAID, e aí quem confere o dinheiro é o Financeiro.
+test('pix do site pago sem a Getnet confirmar → aguardando_credito', () => {
+  const motivo = 'pagamento não confirmado pela Getnet: conferir o recebimento';
+  same({ gateways: ['manual'] }, 'aguardando_credito', motivo);
+  same({ gateways: ['Getnet Pix', 'manual'] }, 'aguardando_credito', motivo);
+  same({ gateways: [] }, 'aguardando_credito', motivo);
+  same({ loja: 'b2b', gateways: ['Getnet Pix', 'manual'], pagamentoErp: null, pagamentoGateway: { ok: true, exigeCredito: false } }, 'aguardando_credito', motivo);
+});
+test('origem que não é "site" nunca aprova sozinha', () =>
+  same({ pagamentoErp: { ...pixSite, partes: [{ ...pixSite.partes[0], origem: '' }] } }, 'aguardando_credito', 'pagamento manual: conferir o recebimento'));
 
 test('motivoIgnorar isolado', () => {
   assert.equal(R.motivoIgnorar({ numero: 1050, corte: 1001, tags: [], cancelado: false, pagamentoErp: null }), null);

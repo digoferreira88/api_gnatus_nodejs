@@ -26,7 +26,7 @@ async function incluirCliente(payload, opts = {}) {
 
 const resultado = (r, codigo, loja, mensagem) => ({ resultado: r, codigo: trim(codigo), loja: trim(loja), mensagem });
 
-function interpretar(resp) {
+function interpretar(resp, { simular = false } = {}) {
   const corpo = resp && resp.corpo;
   const http = Number(resp && resp.http) || 0;
   if (resp && resp.erro) return resultado('INDISPONIVEL', '', '', `REST de cliente indisponível (${resp.erro})`);
@@ -34,6 +34,8 @@ function interpretar(resp) {
   const status = trim(corpo && corpo.status).toUpperCase();
   if (http === 200 && (status === 'CRIADO' || status === 'JA_EXISTIA')) {
     const c = (corpo && corpo.cliente) || {};
+    // Simulando, nada é criado: não há código para devolver.
+    if (!trim(c.codigo) && simular) return resultado('OK', '', '', status);
     if (!trim(c.codigo)) return resultado('INDISPONIVEL', '', '', `REST respondeu ${status} sem o código do cliente`);
     return resultado('OK', c.codigo, c.loja, status);
   }

@@ -88,6 +88,7 @@ const M = {
   MANUAL: 'pagamento manual: conferir o recebimento',
   BOLETO: 'boleto: análise de crédito',
   PAGO: 'pagamento confirmado',
+  CONFERIR: 'pagamento não confirmado pela Getnet: conferir o recebimento',
   ESPERANDO: 'aguardando a confirmação do pagamento'
 };
 
@@ -99,14 +100,47 @@ function motivoIgnorar({ numero, corte, tags, cancelado, pagamentoErp }) {
   return null;
 }
 
-function decidirDestino({ loja, numero, corte, tags, cancelado, pago, gateway, pagamentoErp,
+// Situação do pagamento na loja (displayFinancialStatus). Só estas ainda podem virar PAID
+// sozinhas; qualquer outra parada em "recebido" seria um pedido esquecido, sem alerta.
+const ESPERANDO_PAGAMENTO = ['PENDING', 'AUTHORIZED', 'EXPIRED'];
+const ESTORNO = {
+  REFUNDED: 'reembolsado na loja',
+  PARTIALLY_REFUNDED: 'reembolsado em parte na loja',
+  VOIDED: 'pagamento anulado na loja'
+};
+const estornado = (situacao) => !!ESTORNO[trim(situacao).toUpperCase()];
+function motivoSituacao(situacao) {
+  const s = trim(situacao).toUpperCase();
+  if (ESTORNO[s]) return `${ESTORNO[s]} (${s})`;
+  if (s === 'PARTIALLY_PAID') return 'pago só em parte na loja (PARTIALLY_PAID)';
+  return `situação do pagamento desconhecida na loja (${s || 'vazia'})`;
+}
+
+const ehManual = (gateway) => trim(gateway).toLowerCase() === 'manual';
+// PAID também sai do "Marcar como pago" do painel da Shopify. Só a Getnet, sozinha, vale
+// como confirmação do dinheiro (D9).
+const confirmadoPelaGetnet = (gateways) =>
+  (gateways || []).length > 0 && gateways.every((g) => /getnet/i.test(trim(g)));
+
+// Pix e cartão do site: andam sem ninguém decidir, se a Getnet confirmou.
+function destinoDoSite(situacao, gateways) {
+  const s = trim(situacao).toUpperCase();
+  if (ESPERANDO_PAGAMENTO.includes(s)) return { status: 'recebido', motivo: M.ESPERANDO };
+  if (s !== 'PAID') return { status: 'bloqueado', motivo: motivoSituacao(s) };
+  return confirmadoPelaGetnet(gateways)
+    ? { status: 'aprovado', motivo: M.PAGO }
+    : { status: 'aguardando_credito', motivo: M.CONFERIR };
+}
+
+function decidirDestino({ loja, numero, corte, tags, cancelado, situacao, gateways, pagamentoErp,
                           pagamentoGateway, clienteFaltando, impedimentos }) {
   const ignorar = motivoIgnorar({ numero, corte, tags, cancelado, pagamentoErp });
   if (ignorar) return { status: 'ignorado', motivo: ignorar };
 
   const bloqueios = [...(impedimentos || [])];
   if (pagamentoErp?.erro) bloqueios.push(pagamentoErp.erro);
-  if (!pagamentoErp && trim(gateway).toLowerCase() === 'manual') bloqueios.push(M.SEM_ERP);
+  if (!pagamentoErp && ehManual((gateways || [])[0])) bloqueios.push(M.SEM_ERP);
+  if (estornado(situacao)) bloqueios.push(motivoSituacao(situacao));
   if (bloqueios.length) {
     if (clienteFaltando) bloqueios.push(M.CLIENTE);
     return { status: 'bloqueado', motivo: bloqueios.join(' | ') };
@@ -122,12 +156,12 @@ function decidirDestino({ loja, numero, corte, tags, cancelado, pago, gateway, p
     const partes = pagamentoErp.partes || [];
     if (partes.some((p) => p.tipo === 'boleto' || p.tipo === 'financiamento')) return { status: 'aguardando_credito', motivo: M.CREDITO };
     // "Pago" de forma manual é um clique no painel da Shopify: o financeiro confere (D9).
-    if (partes.some((p) => p.origem === 'manual')) return { status: 'aguardando_credito', motivo: M.MANUAL };
-    return pago ? { status: 'aprovado', motivo: M.PAGO } : { status: 'recebido', motivo: M.ESPERANDO };
+    if (partes.some((p) => p.origem !== 'site')) return { status: 'aguardando_credito', motivo: M.MANUAL };
+    return destinoDoSite(situacao, gateways);
   }
 
   if (pagamentoGateway?.exigeCredito) return { status: 'aguardando_credito', motivo: M.BOLETO };
-  return pago ? { status: 'aprovado', motivo: M.PAGO } : { status: 'recebido', motivo: M.ESPERANDO };
+  return destinoDoSite(situacao, gateways);
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +259,8 @@ module.exports = {
   lerPagamentoErp,
   motivoIgnorar,
   decidirDestino,
+  estornado,
+  motivoSituacao,
   itensDoPedido,
   conferirTotal,
   cepDiverge,

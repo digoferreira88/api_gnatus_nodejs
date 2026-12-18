@@ -63,11 +63,18 @@ ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS status_desde TIMESTAMPTZ
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS cadastro JSONB;
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS cadastro_tentativas INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS cadastro_erro TEXT;
+-- Cadastro validado em simulação: uma vez por pedido, sem gastar tentativa.
+ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS cadastro_simulado_em TIMESTAMPTZ;
 -- Alertas já enviados: { "travado": "<instante>", "parado": "...", "cancelado": "..." }.
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS alertas JSONB NOT NULL DEFAULT '{}';
 -- Em simulação o pedido aprovado é validado e registrado uma vez, sem gravar na SZ6010.
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS simulado_em TIMESTAMPTZ;
--- Cancelado/reembolsado na loja DEPOIS de ir ao ERP: alguém precisa cancelar lá.
+-- O que o Financeiro aprovou: { cnpj, total, frete, cond, forma, itens }. Se a loja mudar o
+-- pedido depois, ele não é enviado: volta para a análise.
+ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS aprovado_foto JSONB;
+-- Quantas linhas foram gravadas na SZ6010. O pedido só é confirmado com todas numeradas.
+ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS linhas_enviadas INTEGER;
+-- Cancelado/reembolsado na loja DEPOIS de ir ao ERP: alguém precisa cancelar ou ajustar lá.
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS cancelado_loja_em TIMESTAMPTZ;
 -- Quando a tag erp-<número> foi gravada no pedido da loja.
 ALTER TABLE tab_shopify_pedido ADD COLUMN IF NOT EXISTS tag_erp_em TIMESTAMPTZ;

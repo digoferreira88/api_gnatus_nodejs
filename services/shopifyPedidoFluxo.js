@@ -24,9 +24,12 @@
 const Pedidos = require('./shopifyPedidos');
 const Staging = require('./protheusPedidoStaging');
 const ClienteRest = require('./protheusClienteRest');
+const Regras = require('./shopifyPedidoRegras');
 const Api = require('./shopifyApi');
 
 const trim = (v) => String(v == null ? '' : v).trim();
+const reais = (v) => `R$ ${Number(v || 0).toFixed(2)}`;
+const lerJson = (v) => (typeof v === 'string' ? JSON.parse(v) : (v || null));
 const HORAS_ATE_TRAVADO = 2;
 const REAVALIAVEIS = ['recebido', 'bloqueado', 'aguardando_cadastro'];
 const MAX_TENTATIVAS_CADASTRO = 3;
@@ -49,8 +52,9 @@ async function logar(Pg, loja, orderNumber, origem, acao, detalhe) {
   } catch (e) { console.warn('[shopify-pedido] log:', e.message); }
 }
 
-// Única porta de troca de status: status_desde só anda quando o status muda, e o
-// alerta de "parado" é rearmado (vale para o estado novo).
+// Porta de troca de status: status_desde só anda quando o status muda, e o alerta de
+// "parado" é rearmado (vale para o estado novo). A única troca fora daqui é a de decidir(),
+// que precisa ser condicional.
 async function mudarStatus(Pg, loja, n, novo, motivo) {
   await Pg.connectAndQuery(
     `UPDATE tab_shopify_pedido
@@ -75,6 +79,45 @@ async function gravarDados(Pg, loja, n, m) {
       cad: m.cadastro ? JSON.stringify(m.cadastro) : null, loja, n });
 }
 
+// ---------------------------------------------------------------------------
+// A FOTO do que foi aprovado. Quem aprova libera ESTE pedido: se a loja mudar o total, a
+// condição ou os itens depois, a aprovação não vale para o pedido novo.
+const fotoDe = (m) => ({
+  cnpj: trim(m.payload.cnpj), total: Number(m.total || 0), frete: Number(m.frete || 0),
+  cond: trim(m.payload.condPag), forma: trim(m.payload.formaPag),
+  itens: m.payload.itens.map((i) => [i.produto, i.quantidade, i.preco])
+});
+
+// O que mudou entre duas fotos, para a tela. Lista vazia = nada.
+function diferencas(antes, depois) {
+  const rotulos = { cnpj: 'documento', total: 'total', frete: 'frete', cond: 'condição de pagamento', forma: 'forma de pagamento', itens: 'itens' };
+  return Object.keys(rotulos)
+    .filter((k) => JSON.stringify(antes[k]) !== JSON.stringify(depois[k]))
+    .map((k) => {
+      if (k === 'total' || k === 'frete') return `${rotulos[k]} ${reais(antes[k])} → ${reais(depois[k])}`;
+      if (k === 'itens' || k === 'cnpj') return rotulos[k];
+      return `${rotulos[k]} ${antes[k] || '(vazia)'} → ${depois[k] || '(vazia)'}`;
+    });
+}
+
+// Tira o pedido da fila de envio. A aprovação que ele tinha deixa de valer: some da linha
+// (o log guarda) e, se voltar à análise, alguém decide de novo. Apaga antes de trocar o
+// status: sem a foto, um "aprovado" que sobre no meio segue a regra do pagamento.
+async function devolver(Pg, loja, n, novo, motivo, origem) {
+  await Pg.connectAndQuery(
+    `UPDATE tab_shopify_pedido
+        SET decidido_por = NULL, decidido_em = NULL, decisao_motivo = NULL, credito_score = NULL,
+            credito_resumo = NULL, aprovado_foto = NULL, simulado_em = NULL, erro = NULL, atualizado_em = NOW()
+      WHERE loja = @loja AND order_number = @n`, { loja, n });
+  await mudarStatus(Pg, loja, n, novo, motivo);
+  await logar(Pg, loja, n, origem, novo, `não enviado: ${motivo}`);
+}
+
+const descrever = (p, loja, n) =>
+  `Z6_IDPORTAL ${Staging.idStaging(n, loja)} · doc ${p.cnpj} · cliente ${p.clienteErp} · ` +
+  `cond ${p.condPag}/forma ${p.formaPag} · tabela "${p.tabelaPreco}" · frete ${p.frete} · ` +
+  p.itens.map((i) => `${i.produto} x${i.quantidade} @ ${i.preco}`).join(', ');
+
 const completoOuBusca = async (loja, pedido) =>
   (pedido && pedido.lineItems ? pedido : Pedidos.buscarPorNumero(loja, Number(pedido.number)));
 
@@ -91,14 +134,16 @@ async function registrar({ Pg, Protheus }, loja, pedido, { origem = 'CRON', cort
 
   if (existente) {
     const st = trim(existente.status);
-    // Cancelado na loja DEPOIS de ir ao ERP: o pedido existe no Protheus e alguém
-    // precisa cancelá-lo lá. O alerta sai em shopifyPedidoAlertas.
-    if (['enviado', 'confirmado'].includes(st) && pedido.cancelledAt && !existente.cancelado_loja_em) {
+    // Cancelado ou reembolsado na loja DEPOIS de ir ao ERP: o pedido existe no Protheus e
+    // alguém precisa cancelar ou ajustar lá. O alerta sai em shopifyPedidoAlertas.
+    const desfeito = pedido.cancelledAt ? 'cancelado na loja'
+      : (Regras.estornado(pedido.displayFinancialStatus) ? Regras.motivoSituacao(pedido.displayFinancialStatus) : null);
+    if (['enviado', 'confirmado'].includes(st) && desfeito && !existente.cancelado_loja_em) {
       await Pg.connectAndQuery(
         `UPDATE tab_shopify_pedido SET cancelado_loja_em = NOW(), atualizado_em = NOW()
           WHERE loja = @loja AND order_number = @n`, { loja, n });
       await logar(Pg, loja, n, origem, 'cancelado_na_loja',
-        `cancelado na loja depois de ir ao ERP${trim(existente.pedido_erp) ? ` (pedido ${trim(existente.pedido_erp)})` : ''}: cancelar no Protheus`);
+        `${desfeito} depois de ir ao ERP${trim(existente.pedido_erp) ? ` (pedido ${trim(existente.pedido_erp)})` : ''}: cancelar ou ajustar no Protheus`);
     }
     return { jaExistia: true, loja, orderNumber: n, status: st, pedidoErp: trim(existente.pedido_erp) };
   }
@@ -184,42 +229,48 @@ async function reavaliarPendentes({ Pg, Protheus }, loja, { corte = null, origem
 // Nunca muda o status: o pedido só anda quando a SA1 mostra o cliente, na próxima
 // reavaliação. A resposta do REST não basta (pode criar com outro documento, ou a
 // rotina pode cair depois de responder). Cada pedido tem MAX_TENTATIVAS_CADASTRO
-// tentativas automáticas; o botão da tela zera o contador.
+// tentativas automáticas; o botão da tela zera o contador. Só conta a tentativa que o
+// Protheus respondeu de verdade: fora do ar não conta, e simulada também não (a simulada
+// acontece uma vez por pedido).
 async function cadastrarPendentes({ Pg }, loja, { simular = true, origem = 'CRON', limite = 10, numero = null } = {}) {
   const resumo = { tentados: 0, ok: 0, rejeitados: 0, indisponivel: 0, detalhes: [] };
   if (loja !== 'b2c') return resumo;
 
   const linhas = numero != null
     ? await Pg.connectAndQuery(
-      `SELECT order_number, cadastro FROM tab_shopify_pedido
+      `SELECT order_number, cadastro, cadastro_erro FROM tab_shopify_pedido
         WHERE loja = @loja AND order_number = @n AND status = 'aguardando_cadastro' AND cadastro IS NOT NULL`,
       { loja, n: Number(numero) })
     : await Pg.connectAndQuery(
-      `SELECT order_number, cadastro FROM tab_shopify_pedido
+      `SELECT order_number, cadastro, cadastro_erro FROM tab_shopify_pedido
         WHERE loja = @loja AND status = 'aguardando_cadastro' AND cadastro IS NOT NULL
-          AND cadastro_tentativas < @max
+          AND cadastro_tentativas < @max ${simular ? 'AND cadastro_simulado_em IS NULL' : ''}
         ORDER BY recebido_em LIMIT @lim`,
       { loja, max: MAX_TENTATIVAS_CADASTRO, lim: limite });
 
   for (const l of linhas) {
     const n = Number(l.order_number);
-    const cadastro = typeof l.cadastro === 'string' ? JSON.parse(l.cadastro) : l.cadastro;
     resumo.tentados++;
-    const r = ClienteRest.interpretar(await ClienteRest.incluirCliente(ClienteRest.payload(cadastro, { simular })));
+    const r = ClienteRest.interpretar(
+      await ClienteRest.incluirCliente(ClienteRest.payload(lerJson(l.cadastro), { simular })), { simular });
     const erro = r.resultado === 'OK' ? null : r.mensagem;
+    const respondeu = r.resultado !== 'INDISPONIVEL';
+    const marca = !respondeu ? '' : (simular ? 'cadastro_simulado_em = NOW(),' : 'cadastro_tentativas = cadastro_tentativas + 1,');
     await Pg.connectAndQuery(
       `UPDATE tab_shopify_pedido
-          SET cadastro_tentativas = cadastro_tentativas + 1, cadastro_erro = @erro, atualizado_em = NOW()
+          SET ${marca} cadastro_erro = @erro, atualizado_em = NOW()
         WHERE loja = @loja AND order_number = @n`, { erro, loja, n });
     if (r.resultado === 'OK') {
       resumo.ok++;
-      await logar(Pg, loja, n, origem, simular ? 'cadastro_simulado' : 'cadastro',
-        `${simular ? 'simulado: ' : ''}cliente ${r.codigo}/${r.loja} (${r.mensagem}); o pedido segue quando a SA1 mostrar o cliente`);
+      await logar(Pg, loja, n, origem, simular ? 'cadastro_simulado' : 'cadastro', simular
+        ? `simulado: o Protheus aceitou os dados (${r.mensagem}); nada foi criado`
+        : `cliente ${r.codigo}/${r.loja} (${r.mensagem}); o pedido segue quando a SA1 mostrar o cliente`);
     } else {
       if (r.resultado === 'REJEITADO') resumo.rejeitados++; else resumo.indisponivel++;
-      await logar(Pg, loja, n, origem, 'cadastro_erro', `${r.resultado}: ${r.mensagem}`);
+      if (erro !== trim(l.cadastro_erro)) await logar(Pg, loja, n, origem, 'cadastro_erro', `${r.resultado}: ${r.mensagem}`);
     }
     resumo.detalhes.push({ numero: n, ...r });
+    if (!respondeu) break;                                // fora do ar para este, fora do ar para os outros
   }
   return resumo;
 }
@@ -232,7 +283,8 @@ async function cadastrarPendentes({ Pg }, loja, { simular = true, origem = 'CRON
 async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario, motivo, score, resumo, corte = null }) {
   const n = Number(orderNumber);
   const p = (await Pg.connectAndQuery(
-    `SELECT status FROM tab_shopify_pedido WHERE loja = @loja AND order_number = @n`, { loja, n }))[0];
+    `SELECT status, cnpj, itens, valor, frete, cond_pag, forma_pag
+       FROM tab_shopify_pedido WHERE loja = @loja AND order_number = @n`, { loja, n }))[0];
   if (!p) throw new Error(`pedido ${n} não está na fila`);
   if (trim(p.status) !== 'aguardando_credito') {
     throw new Error(`pedido ${n} está "${trim(p.status)}", não aguardando crédito`);
@@ -241,7 +293,8 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
   // Aprovar um pedido que não pode ser enviado cria beco sem saída. Revalida contra a
   // loja, ao vivo: ele pode ter sido cancelado ou alterado desde que entrou na fila.
   // Reprovar NUNCA é bloqueado: sempre se pode recusar uma venda.
-  if (aprovado && Protheus) {
+  let foto = null;
+  if (aprovado) {
     const pedidoLoja = await Pedidos.buscarPorNumero(loja, n);
     if (!pedidoLoja) throw new Error(`não dá para aprovar: pedido ${n} ${NAO_ENCONTRADO}`);
     const m = await Pedidos.montar({ Protheus }, pedidoLoja, { loja, corte });
@@ -250,16 +303,33 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
         `não dá para aprovar: ${(m.impedimentos.length ? m.impedimentos : [m.destino.motivo]).join('; ')}. ` +
         'Corrija na origem (ou reprove) — aprovado assim, o pedido não chega ao ERP.');
     }
+    // Quem aprova decidiu pelo que estava na tela. Se a loja mudou de lá para cá, a tela é
+    // atualizada e a decisão é pedida de novo.
+    foto = fotoDe(m);
+    const naTela = { cnpj: trim(p.cnpj), total: Number(p.valor || 0), frete: Number(p.frete || 0),
+      cond: trim(p.cond_pag), forma: trim(p.forma_pag), itens: Number(p.itens || 0) };
+    const mudou = diferencas(naTela, { ...foto, itens: foto.itens.length });
+    if (mudou.length) {
+      await gravarDados(Pg, loja, n, m);
+      await logar(Pg, loja, n, 'MANUAL', 'mudou_na_loja', mudou.join('; '));
+      throw new Error(`o pedido mudou na loja (${mudou.join('; ')}). Os dados da fila foram atualizados: confira e decida de novo.`);
+    }
   }
 
+  // Condicional: se outra pessoa decidiu enquanto esta lia a loja, vale a primeira decisão.
   const novo = aprovado ? 'aprovado' : 'reprovado';
-  await mudarStatus(Pg, loja, n, novo, aprovado ? 'aprovado na análise' : (trim(motivo) || 'reprovado na análise'));
-  await Pg.connectAndQuery(
+  const gravou = await Pg.connectAndQuery(
     `UPDATE tab_shopify_pedido
-        SET decidido_por = @u, decidido_em = NOW(), decisao_motivo = @m,
-            credito_score = @sc, credito_resumo = @r, atualizado_em = NOW()
-      WHERE loja = @loja AND order_number = @n`,
-    { u: trim(usuario), m: trim(motivo) || null, sc: score ?? null, r: trim(resumo) || null, loja, n });
+        SET status = @st, status_desde = NOW(), alertas = alertas - 'parado', motivo = @mot,
+            decidido_por = @u, decidido_em = NOW(), decisao_motivo = @m,
+            credito_score = @sc, credito_resumo = @r, aprovado_foto = @foto::jsonb,
+            erro = NULL, atualizado_em = NOW()
+      WHERE loja = @loja AND order_number = @n AND status = 'aguardando_credito'
+      RETURNING order_number`,
+    { st: novo, mot: (aprovado ? 'aprovado na análise' : (trim(motivo) || 'reprovado na análise')).slice(0, 1000),
+      u: trim(usuario), m: trim(motivo) || null, sc: score ?? null, r: trim(resumo) || null,
+      foto: foto ? JSON.stringify(foto) : null, loja, n });
+  if (!gravou.length) throw new Error(`pedido ${n} já foi decidido por outra pessoa: atualize a tela`);
 
   await logar(Pg, loja, n, 'MANUAL', novo,
     `por ${usuario}${score != null ? ` · score ${score}` : ''}${motivo ? ` · ${motivo}` : ''}`);
@@ -269,50 +339,61 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
 // ---------------------------------------------------------------------------
 // 3) ENVIAR — o que está aprovado vai para a staging do Protheus.
 //
+// O pedido é relido na loja antes de gravar, porque o que foi aprovado pode ter mudado:
+//   - impedimento de dado (produto bloqueado, loja fora do ar): fica aprovado, com o erro;
+//   - aprovado pelo pagamento: só vai se o pagamento continuar confirmado;
+//   - aprovado pelo Financeiro: só vai se for o mesmo pedido (foto); se mudou, volta à análise.
+//
 // Em SIMULAÇÃO: valida, registra no log o que seria gravado e marca simulado_em, uma
 // vez por pedido. O status fica "aprovado" e nada vai à SZ6010.
 async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = 'CRON', simular = true, corte = null } = {}) {
   const fila = await Pg.connectAndQuery(
-    `SELECT order_number, erro FROM tab_shopify_pedido
+    `SELECT order_number, erro, aprovado_foto FROM tab_shopify_pedido
       WHERE loja = @loja AND status = 'aprovado' ${simular ? 'AND simulado_em IS NULL' : ''}
       ORDER BY atualizado_em LIMIT @lim`, { loja, lim: limite });
 
-  const resumo = { enviados: 0, simulados: 0, ignorados: 0, erros: 0, detalhes: [] };
+  const resumo = { enviados: 0, simulados: 0, ignorados: 0, devolvidos: 0, erros: 0, detalhes: [] };
   for (const linha of fila) {
     const n = Number(linha.order_number);
     try {
-      // Relê o pedido na loja: ele pode ter sido cancelado desde a aprovação.
       const pedido = await Pedidos.buscarPorNumero(loja, n);
       if (!pedido) throw new Error(NAO_ENCONTRADO);
       const m = await Pedidos.montar({ Protheus }, pedido, { loja, corte });
-      if (m.destino.status === 'ignorado') {
-        const motivo = m.destino.motivo;
-        await mudarStatus(Pg, loja, n, 'ignorado', motivo);
-        await logar(Pg, loja, n, origem, 'ignorado', `não enviado: ${motivo}`);
-        resumo.ignorados++;
+      if (m.impedimentos.length) throw new Error(m.impedimentos.join('; '));
+
+      const foto = lerJson(linha.aprovado_foto);
+      const podeSeguir = foto ? ['aprovado', 'aguardando_credito'] : ['aprovado'];
+      if (!podeSeguir.includes(m.destino.status)) {
+        await devolver(Pg, loja, n, m.destino.status, m.destino.motivo, origem);
+        if (m.destino.status === 'ignorado') resumo.ignorados++; else resumo.devolvidos++;
         continue;
       }
-      if (!m.pronto) throw new Error((m.impedimentos.length ? m.impedimentos : [m.destino.motivo]).join('; '));
+      await gravarDados(Pg, loja, n, m);
+      const mudou = foto ? diferencas(foto, fotoDe(m)) : [];
+      if (mudou.length) {
+        await devolver(Pg, loja, n, 'aguardando_credito', `mudou na loja depois da aprovação (${mudou.join('; ')}): analisar de novo`, origem);
+        resumo.devolvidos++;
+        continue;
+      }
 
       if (simular) {
-        const p = m.payload;
         await Pg.connectAndQuery(
           `UPDATE tab_shopify_pedido SET simulado_em = NOW(), erro = NULL, atualizado_em = NOW()
             WHERE loja = @loja AND order_number = @n`, { loja, n });
-        await logar(Pg, loja, n, origem, 'simulado',
-          `SIMULAÇÃO, nada gravado: Z6_IDPORTAL ${Staging.idStaging(n, loja)} · doc ${p.cnpj} · cliente ${p.clienteErp} · ` +
-          `cond ${p.condPag}/forma ${p.formaPag} · tabela "${p.tabelaPreco}" · frete ${p.frete} · ` +
-          p.itens.map((i) => `${i.produto} x${i.quantidade} @ ${i.preco}`).join(', '));
+        await logar(Pg, loja, n, origem, 'simulado', `SIMULAÇÃO, nada gravado: ${descrever(m.payload, loja, n)}`);
         resumo.simulados++;
         continue;
       }
 
       const r = await Staging.enviar(Protheus, m.payload);
-      await mudarStatus(Pg, loja, n, 'enviado', 'na staging, aguardando o número do Protheus');
+      // O status por último: se o Postgres cair no meio, o pedido continua aprovado e a
+      // próxima rodada acha as linhas na staging, sem gravar de novo.
       await Pg.connectAndQuery(
-        `UPDATE tab_shopify_pedido SET enviado_em = NOW(), erro = NULL, atualizado_em = NOW()
-          WHERE loja = @loja AND order_number = @n`, { loja, n });
-      await logar(Pg, loja, n, origem, 'enviado', `${r.linhas} linha(s) na SZ6010${r.jaExistia ? ' (já existiam)' : ''}`);
+        `UPDATE tab_shopify_pedido SET enviado_em = NOW(), linhas_enviadas = @linhas, erro = NULL, atualizado_em = NOW()
+          WHERE loja = @loja AND order_number = @n`, { linhas: r.linhas, loja, n });
+      await mudarStatus(Pg, loja, n, 'enviado', 'na staging, aguardando o número do Protheus');
+      await logar(Pg, loja, n, origem, 'enviado',
+        `${r.linhas} linha(s) na SZ6010${r.jaExistia ? ' (já existiam)' : ''}: ${descrever(m.payload, loja, n)}`);
       resumo.enviados++;
     } catch (e) {
       await Pg.connectAndQuery(
@@ -352,41 +433,59 @@ async function gravarTag(Pg, loja, n, shopifyId, pedidoErp, origem) {
   }
 }
 
+async function conciliarPedido({ Pg, Protheus }, loja, linha, origem, resumo) {
+  const n = Number(linha.order_number);
+  const r = await Staging.lerRetorno(Protheus, n, loja);
+  const horas = linha.enviado_em ? (Date.now() - new Date(linha.enviado_em).getTime()) / 3600000 : 0;
+  const enviadas = Number(linha.linhas_enviadas) || null;        // pedidos antigos não têm a contagem
+  const inteiro = !enviadas || r.linhas === enviadas;
+
+  if (r.completo && inteiro) {
+    await Pg.connectAndQuery(
+      `UPDATE tab_shopify_pedido SET pedido_erp = @p, confirmado_em = NOW(), erro = NULL, atualizado_em = NOW()
+        WHERE loja = @loja AND order_number = @n`, { p: r.pedidoErp, loja, n });
+    await mudarStatus(Pg, loja, n, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
+    await logar(Pg, loja, n, origem, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
+    resumo.confirmados++;
+    if (await gravarTag(Pg, loja, n, linha.shopify_id, r.pedidoErp, origem)) resumo.tags++;
+    return;
+  }
+
+  // Só parte das linhas numerada: a rotina pode estar no meio do pedido, então o aviso sai
+  // depois do mesmo prazo do travado. Linha faltando ou sobrando não se resolve sozinha.
+  if ((r.comNumero > 0 && !inteiro) || (r.parcial && horas >= HORAS_ATE_TRAVADO)) {
+    const msg = inteiro
+      ? `PARCIAL: ${r.comNumero} de ${r.linhas} itens viraram o pedido ${r.pedidoErp} — o resto ficou de fora`
+      : `PARCIAL: foram enviadas ${enviadas} linha(s) e a SZ6010 tem ${r.linhas} (pedido ${r.pedidoErp}): conferir no Protheus`;
+    await Pg.connectAndQuery(
+      `UPDATE tab_shopify_pedido SET pedido_erp = @p, erro = @e, atualizado_em = NOW()
+        WHERE loja = @loja AND order_number = @n`, { p: r.pedidoErp, e: msg, loja, n });
+    if (msg !== trim(linha.erro)) await logar(Pg, loja, n, origem, 'erro', msg);
+    resumo.parciais++;
+  } else if (horas >= HORAS_ATE_TRAVADO) {
+    const msg = `sem retorno do ERP há ${horas.toFixed(1)}h (a rotina costuma levar 15-40 min)`;
+    await Pg.connectAndQuery(
+      `UPDATE tab_shopify_pedido SET erro = @e, atualizado_em = NOW() WHERE loja = @loja AND order_number = @n`,
+      { e: msg, loja, n });
+    resumo.travados++;
+  } else {
+    resumo.aguardando++;
+  }
+}
+
+// Relê todos os enviados, inclusive o que entrou pela metade: o resto pode aparecer depois.
 async function conciliar({ Pg, Protheus }, loja, { origem = 'CRON' } = {}) {
   const enviados = await Pg.connectAndQuery(
-    `SELECT order_number, shopify_id, enviado_em FROM tab_shopify_pedido
-      WHERE loja = @loja AND status = 'enviado' AND pedido_erp IS NULL`, { loja });
+    `SELECT order_number, shopify_id, enviado_em, erro, linhas_enviadas FROM tab_shopify_pedido
+      WHERE loja = @loja AND status = 'enviado'`, { loja });
 
-  const resumo = { confirmados: 0, parciais: 0, travados: 0, aguardando: 0, tags: 0 };
+  const resumo = { confirmados: 0, parciais: 0, travados: 0, aguardando: 0, tags: 0, erros: 0, detalhes: [] };
   for (const linha of enviados) {
-    const n = Number(linha.order_number);
-    const r = await Staging.lerRetorno(Protheus, n, loja);
-    const horas = linha.enviado_em ? (Date.now() - new Date(linha.enviado_em).getTime()) / 3600000 : 0;
-
-    if (r.completo) {
-      await mudarStatus(Pg, loja, n, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
-      await Pg.connectAndQuery(
-        `UPDATE tab_shopify_pedido SET pedido_erp = @p, confirmado_em = NOW(), erro = NULL, atualizado_em = NOW()
-          WHERE loja = @loja AND order_number = @n`, { p: r.pedidoErp, loja, n });
-      await logar(Pg, loja, n, origem, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
-      resumo.confirmados++;
-      if (await gravarTag(Pg, loja, n, linha.shopify_id, r.pedidoErp, origem)) resumo.tags++;
-    } else if (r.parcial) {
-      // Não marca confirmado: parte do pedido NÃO virou documento.
-      const msg = `PARCIAL: ${r.comNumero} de ${r.linhas} itens viraram o pedido ${r.pedidoErp} — o resto ficou de fora`;
-      await Pg.connectAndQuery(
-        `UPDATE tab_shopify_pedido SET pedido_erp = @p, erro = @e, atualizado_em = NOW()
-          WHERE loja = @loja AND order_number = @n`, { p: r.pedidoErp, e: msg, loja, n });
-      await logar(Pg, loja, n, origem, 'erro', msg);
-      resumo.parciais++;
-    } else if (horas >= HORAS_ATE_TRAVADO) {
-      const msg = `sem retorno do ERP há ${horas.toFixed(1)}h (a rotina costuma levar 15-40 min)`;
-      await Pg.connectAndQuery(
-        `UPDATE tab_shopify_pedido SET erro = @e, atualizado_em = NOW() WHERE loja = @loja AND order_number = @n`,
-        { e: msg, loja, n });
-      resumo.travados++;
-    } else {
-      resumo.aguardando++;
+    try {
+      await conciliarPedido({ Pg, Protheus }, loja, linha, origem, resumo);
+    } catch (e) {
+      resumo.erros++;
+      resumo.detalhes.push(`${Number(linha.order_number)}: ${e.message}`);
     }
   }
 

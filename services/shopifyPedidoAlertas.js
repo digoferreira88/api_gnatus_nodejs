@@ -3,10 +3,12 @@
 // Antes, o alarme era só um contador na tela e ninguém era avisado. Estas situações
 // mandam e-mail para SHOPIFY_PEDIDOS_ALERTA_EMAILS (lista separada por vírgula):
 //   travado   -> na staging há 2 h ou mais sem Z6_NUM (a rotina ADVPL falha em silêncio)
-//   parcial   -> só parte dos itens virou pedido no Protheus
+//   parcial   -> só parte dos itens virou pedido no Protheus (depois das mesmas 2 h)
 //   parado    -> bloqueado, aguardando_cadastro ou aprovado com erro no envio há 4 h
 //                úteis (seg–sex, 08h–18h)
-//   cancelado -> cancelado na loja DEPOIS de ir ao ERP: alguém cancela no Protheus
+//   cancelado -> cancelado ou reembolsado na loja DEPOIS de ir ao ERP: alguém cancela ou
+//                ajusta no Protheus
+// E o ciclo que falha várias rodadas seguidas (avisarFalha, chamado pelo ciclo).
 // Cada tipo é avisado uma vez por pedido (coluna alertas); "parado" rearma quando o
 // status muda (shopifyPedidoFluxo.mudarStatus). Um e-mail só por rodada.
 //
@@ -70,7 +72,7 @@ function selecionar(linhas, agora = new Date()) {
       }
     }
     if (l.cancelado_loja_em && !ja.cancelado) {
-      fora.push({ loja, numero, tipo: 'cancelado', texto: `${rotulo} — cancelado na loja depois de ir ao ERP${trim(l.pedido_erp) ? ` (pedido ${trim(l.pedido_erp)})` : ''}: cancelar no Protheus` });
+      fora.push({ loja, numero, tipo: 'cancelado', texto: `${rotulo} — cancelado ou reembolsado na loja depois de ir ao ERP${trim(l.pedido_erp) ? ` (pedido ${trim(l.pedido_erp)})` : ''}: cancelar ou ajustar no Protheus` });
     }
   }
   return fora;
@@ -111,4 +113,22 @@ async function enviarPendentes({ Pg }, { emails = process.env.SHOPIFY_PEDIDOS_AL
   return { enviados: alertas.length };
 }
 
-module.exports = { horasUteis, selecionar, enviarPendentes, HORAS_UTEIS_ATE_PARADO };
+// Integração parada: sem isto, uma credencial vencida ou um pedido que nem chega a ser
+// registrado só apareceriam no log do servidor. Devolve se o aviso saiu.
+async function avisarFalha({ loja, rodadas, erros }, { emails = process.env.SHOPIFY_PEDIDOS_ALERTA_EMAILS, enviar } = {}) {
+  const para = trim(emails);
+  if (!para) return false;
+  const nome = trim(loja).toUpperCase();
+  const texto = [
+    `A integração de pedidos da loja ${nome} teve erro em ${rodadas} rodadas seguidas. Enquanto isso, pedidos podem não entrar na fila ou não chegar ao Protheus:`,
+    '',
+    ...erros.slice(0, 20).map((e) => `- ${e}`),
+    '',
+    'Este aviso sai uma vez; outro só depois que a integração voltar ao normal e falhar de novo.'
+  ].join('\n');
+  await (enviar || require('./emailService').sendEmail)({
+    to: para, subject: `[Intranet] Integração de pedidos da loja ${nome} com erro`, text: texto });
+  return true;
+}
+
+module.exports = { horasUteis, selecionar, enviarPendentes, avisarFalha, HORAS_UTEIS_ATE_PARADO };

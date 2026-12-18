@@ -71,3 +71,12 @@ test('corpo do pedido ao REST', () => {
   assert.deepEqual(C.payload({ cliente: { cgc: '52998224725', nome: 'Ana' } }, { simular: true }),
     { filial: '01', simular: true, origem: 'SHOPIFY_B2C', usuario: 'intranet', cliente: { cgc: '52998224725', nome: 'Ana' } });
 });
+
+// Simulando, o Protheus valida e não cria: não há código para devolver.
+test('simulação aceita sem código de cliente', () => {
+  const r = C.interpretar({ http: 200, corpo: { status: 'CRIADO' } }, { simular: true });
+  assert.deepEqual([r.resultado, r.codigo], ['OK', '']);
+  assert.equal(C.interpretar({ http: 200, corpo: { status: 'CRIADO' } }).resultado, 'INDISPONIVEL');
+  assert.equal(C.interpretar({ http: 200, corpo: null }, { simular: true }).resultado, 'INDISPONIVEL');
+  assert.equal(C.interpretar({ http: 422, corpo: { status: 'REJEITADO' } }, { simular: true }).resultado, 'REJEITADO');
+});

@@ -37,9 +37,10 @@ test('toda query que filtra por order_number filtra também por loja', async (t)
   const Pg = falso((sql) => {
     if (/SELECT status, pedido_erp, cancelado_loja_em/.test(sql)) return [];
     if (/status IN \('recebido'/.test(sql)) return [{ order_number: 1050, status: 'bloqueado', motivo: 'y' }];
-    if (/SELECT status FROM tab_shopify_pedido/.test(sql)) return [{ status: 'aguardando_credito' }];
+    if (/SELECT status, cnpj/.test(sql)) return [{ status: 'aguardando_credito', cnpj: '52998224725', itens: 1, valor: '100.00', frete: '0', cond_pag: '000', forma_pag: '2' }];
+    if (/RETURNING order_number/.test(sql)) return [{ order_number: 1050 }];
     if (/status = 'aprovado'/.test(sql)) return [{ order_number: 1050 }];
-    if (/status = 'enviado' AND pedido_erp IS NULL/.test(sql)) return [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date(Date.now() - 600000) }];
+    if (/status = 'enviado'/.test(sql)) return [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date(Date.now() - 600000) }];
     return [];
   });
   const Protheus = falso((sql) => (/COUNT\(\*\) linhas/.test(sql) ? [{ linhas: 1, com_numero: 1, pedido: '098765' }] : []));
@@ -86,6 +87,24 @@ test('cancelado na loja depois de enviado marca para alerta, sem reler o pedido'
   assert.equal(Pedidos.buscarPorNumero.mock.calls.length, 0);
 });
 
+test('reembolsado na loja depois de ir ao ERP também marca para alerta, uma vez', async (t) => {
+  dublar(t);
+  const linha = (over) => falso((sql) => (/SELECT status, pedido_erp, cancelado_loja_em/.test(sql) ? [{ status: 'confirmado', pedido_erp: '098765', cancelado_loja_em: null, ...over }] : []));
+  const marcou = (Pg) => Pg.chamadas.some((c) => /cancelado_loja_em\s*=\s*NOW\(\)/.test(c.sql));
+  for (const displayFinancialStatus of ['REFUNDED', 'PARTIALLY_REFUNDED', 'VOIDED']) {
+    const Pg = linha();
+    await Fluxo.registrar({ Pg, Protheus: falso() }, 'b2c', { number: 1050, cancelledAt: null, displayFinancialStatus }, { corte: 1001 });
+    assert.ok(marcou(Pg), displayFinancialStatus);
+    assert.match(Pg.chamadas.find((c) => /INTO tab_shopify_pedido_log/.test(c.sql)).params.d, new RegExp(`\\(${displayFinancialStatus}\\) depois de ir ao ERP \\(pedido 098765\\)`));
+  }
+  const pago = linha();
+  await Fluxo.registrar({ Pg: pago, Protheus: falso() }, 'b2c', { number: 1050, cancelledAt: null, displayFinancialStatus: 'PAID' }, { corte: 1001 });
+  assert.ok(!marcou(pago));
+  const jaAvisado = linha({ cancelado_loja_em: new Date() });
+  await Fluxo.registrar({ Pg: jaAvisado, Protheus: falso() }, 'b2c', { number: 1050, cancelledAt: null, displayFinancialStatus: 'REFUNDED' }, { corte: 1001 });
+  assert.ok(!marcou(jaAvisado));
+});
+
 test('reavaliar muda o status quando o destino muda', async (t) => {
   dublar(t, { montar: mOk() });
   const Pg = falso((sql) => (/status IN \('recebido'/.test(sql) ? [{ order_number: 1050, status: 'aguardando_cadastro', motivo: 'cliente não cadastrado no Protheus' }] : []));
@@ -110,7 +129,7 @@ test('em simulação nada vai para a SZ6010', async (t) => {
 test('envio real grava na SZ6010 e marca enviado', async (t) => {
   dublar(t);
   const Pg = falso((sql) => (/status = 'aprovado'/.test(sql) ? [{ order_number: 1050 }] : []));
-  const Protheus = falso((sql) => (/COUNT\(\*\) n/.test(sql) ? [{ n: 0, pedido: '' }] : []));
+  const Protheus = falso((sql) => (/COUNT\(\*\) n/.test(sql) ? [{ n: insertsNaStaging(Protheus), pedido: '' }] : []));
   const r = await Fluxo.enviarAprovados({ Pg, Protheus }, 'b2c', { simular: false, corte: 1001 });
   assert.equal(r.enviados, 1);
   assert.equal(insertsNaStaging(Protheus), 1);
@@ -147,6 +166,37 @@ test('REST recusado soma tentativa e guarda o erro', async (t) => {
   assert.match(up.params.erro, /RG obrigatório/);
 });
 
+const tentativaContada = (Pg) => Pg.chamadas.some((c) => /cadastro_tentativas\s*=\s*cadastro_tentativas \+ 1/.test(c.sql));
+
+// Três tentativas são para dado errado do cliente. Protheus fora do ar por meia hora não
+// pode gastar as três e deixar o cliente sem cadastro.
+test('Protheus fora do ar não gasta tentativa e para a rodada', async (t) => {
+  dublar(t, { rest: { http: 0, erro: 'timeout' } });
+  const Pg = falso((sql) => (/status = 'aguardando_cadastro'/.test(sql)
+    ? [1050, 1051, 1052].map((n) => ({ order_number: n, cadastro: { cliente: { cgc: '52998224725' } } })) : []));
+  const r = await Fluxo.cadastrarPendentes({ Pg }, 'b2c', { simular: false });
+  assert.deepEqual([r.tentados, r.indisponivel], [1, 1]);
+  assert.equal(tentativaContada(Pg), false);
+});
+
+test('cadastro simulado não gasta tentativa e não se repete a cada ciclo', async (t) => {
+  dublar(t, { rest: { http: 200, corpo: { status: 'CRIADO' } } });
+  const Pg = falso(comCadastro);
+  await Fluxo.cadastrarPendentes({ Pg }, 'b2c', { simular: true });
+  assert.equal(tentativaContada(Pg), false);
+  assert.ok(Pg.chamadas.some((c) => /cadastro_simulado_em\s*=\s*NOW\(\)/.test(c.sql)));
+  const fila = (cs) => cs.find((c) => /SELECT[\s\S]*status = 'aguardando_cadastro'/.test(c.sql)).sql;
+  assert.match(fila(Pg.chamadas), /cadastro_simulado_em IS NULL/);
+  const real = falso(comCadastro);
+  t.mock.method(ClienteRest, 'incluirCliente', async () => ({ http: 200, corpo: { status: 'CRIADO', cliente: { codigo: '012345', loja: '01' } } }));
+  await Fluxo.cadastrarPendentes({ Pg: real }, 'b2c', { simular: false });             // ligou de verdade: todos entram
+  assert.doesNotMatch(fila(real.chamadas), /cadastro_simulado_em IS NULL/);
+  assert.equal(tentativaContada(real), true);
+  const botao = falso(comCadastro);
+  await Fluxo.cadastrarPendentes({ Pg: botao }, 'b2c', { simular: true, numero: 1050 }); // o botão da tela sempre tenta
+  assert.doesNotMatch(fila(botao.chamadas), /cadastro_simulado_em IS NULL/);
+});
+
 test('cadastro só roda na B2C', async (t) => {
   dublar(t, { rest: { http: 200, corpo: {} } });
   const Pg = falso(comCadastro);
@@ -157,7 +207,7 @@ test('cadastro só roda na B2C', async (t) => {
 
 test('confirmação grava a tag erp-<número> na loja', async (t) => {
   dublar(t);
-  const Pg = falso((sql) => (/status = 'enviado' AND pedido_erp IS NULL/.test(sql) ? [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date() }] : []));
+  const Pg = falso((sql) => (/status = 'enviado'/.test(sql) ? [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date() }] : []));
   const Protheus = falso((sql) => (/COUNT\(\*\) linhas/.test(sql) ? [{ linhas: 1, com_numero: 1, pedido: '098765' }] : []));
   const gqls = [];
   t.mock.method(Api, 'loja', () => ({ gql: async (q, v) => { gqls.push(v); return { tagsAdd: { userErrors: [] } }; }, checarUserErrors: () => {} }));
@@ -239,7 +289,7 @@ test('as filas andam em rodízio: pedido velho parado não segura os novos', asy
 
 test('a tag erp- só é gravada na B2C (o app da B2B não tem write_orders)', async (t) => {
   dublar(t);
-  const Pg = falso((sql) => (/status = 'enviado' AND pedido_erp IS NULL/.test(sql) ? [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date() }] : []));
+  const Pg = falso((sql) => (/status = 'enviado'/.test(sql) ? [{ order_number: 1050, shopify_id: 'gid://shopify/Order/9001', enviado_em: new Date() }] : []));
   const Protheus = falso((sql) => (/COUNT\(\*\) linhas/.test(sql) ? [{ linhas: 1, com_numero: 1, pedido: '098765' }] : []));
   const r = await Fluxo.conciliar({ Pg, Protheus }, 'b2b', {});
   assert.deepEqual([r.confirmados, r.tags], [1, 0]);

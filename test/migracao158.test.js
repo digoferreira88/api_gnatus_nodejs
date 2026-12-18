@@ -17,7 +17,8 @@ test('migration 158 põe a loja na chave de forma idempotente', () => {
 test('migration 158 cria as colunas do ciclo novo', () => {
   for (const col of ['motivo TEXT', 'status_desde TIMESTAMPTZ NOT NULL DEFAULT NOW()', 'cadastro JSONB',
     'cadastro_tentativas INTEGER NOT NULL DEFAULT 0', 'cadastro_erro TEXT', "alertas JSONB NOT NULL DEFAULT '{}'",
-    'simulado_em TIMESTAMPTZ', 'cancelado_loja_em TIMESTAMPTZ', 'tag_erp_em TIMESTAMPTZ']) {
+    'simulado_em TIMESTAMPTZ', 'cancelado_loja_em TIMESTAMPTZ', 'tag_erp_em TIMESTAMPTZ',
+    'linhas_enviadas INTEGER', 'aprovado_foto JSONB', 'cadastro_simulado_em TIMESTAMPTZ']) {
     assert.ok(sql.includes(`ADD COLUMN IF NOT EXISTS ${col}`), col);
   }
   assert.match(sql, /ALTER TABLE tab_shopify_pedido_log ADD COLUMN IF NOT EXISTS loja TEXT NOT NULL DEFAULT 'b2b'/);

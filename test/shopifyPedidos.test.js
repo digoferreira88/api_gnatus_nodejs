@@ -24,13 +24,13 @@ const pixSite = { v: 1, modo: 'unica', descontoPixCents: 0, partes: [
 function pedidoB2C(op = {}) {
   return {
     id: 'gid://shopify/Order/9001', name: '#1050', number: 1050, createdAt: '2026-12-18T10:00:00Z',
-    displayFinancialStatus: 'PAID', cancelledAt: null, tags: op.tags || ['forca-de-vendas'],
+    displayFinancialStatus: op.situacao || 'PAID', cancelledAt: null, tags: op.tags || ['forca-de-vendas'],
     currentTotalPriceSet: { shopMoney: { amount: op.total || '100.00' } },
     totalShippingPriceSet: { shopMoney: { amount: op.freteCheio || '0.00' } },
     currentShippingPriceSet: { shopMoney: { amount: op.fretePago || '0.00' } },
     totalDiscountsSet: { shopMoney: { amount: '0.00' } },
-    paymentGatewayNames: ['manual'],
-    customAttributes: [{ key: '_pagamento_erp', value: JSON.stringify(pixSite) }],
+    paymentGatewayNames: op.gateways || ['Getnet Pix'],
+    customAttributes: op.semErp ? [] : [{ key: '_pagamento_erp', value: JSON.stringify(op.erp || pixSite) }],
     localizedFields: { nodes: [{ key: 'TAX_CREDENTIAL_BR', value: '529.982.247-25' }] },
     customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com',
       defaultAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' } },
@@ -74,6 +74,34 @@ test('cliente existente, pix do site pago: aprovado e pronto com o payload da B2
   assert.deepEqual(m.payload.itens, [{ produto: '008273', quantidade: 1, preco: 100, precoCheio: 100, descricao: 'Chicote' }]);
 });
 
+test('pago com clique no painel (gateway manual) não é aprovado sozinho', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ gateways: ['manual'] }), opc);
+  assert.equal(m.destino.status, 'aguardando_credito');
+  assert.match(m.destino.motivo, /não confirmado pela Getnet/);
+});
+
+test('reembolsado na loja: bloqueado e não pronto', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ situacao: 'REFUNDED' }), opc);
+  assert.deepEqual([m.destino.status, m.pronto], ['bloqueado', false]);
+  assert.match(m.destino.motivo, /reembolsado na loja/);
+});
+
+// A tabela por gateway e faixa é da B2B. Na B2C as formas do checkout ainda não foram
+// definidas (Q2 e Q5): usar a tabela da outra loja geraria vencimento errado.
+test('compra no checkout do site da B2C para até o Financeiro definir a condição', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ semErp: true, gateways: ['Credit Credit Getnet'], total: '400.00' }), opc);
+  assert.equal(m.destino.status, 'bloqueado');
+  assert.match(m.destino.motivo, /forma de pagamento do site "Credit Credit Getnet" ainda sem condição definida para a loja B2C/);
+  assert.deepEqual([m.payload.condPag, m.payload.formaPag], ['', '']);
+});
+
+test('na B2B o checkout segue pela tabela de gateway e faixa', async () => {
+  const p = pedidoB2C({ semErp: true, gateways: ['Credit Credit Getnet'], total: '599.90', tags: [] });
+  p.lineItems.nodes[0].originalUnitPriceSet.shopMoney.amount = '599.90';
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, p, { loja: 'b2b', corte: 1001 });
+  assert.deepEqual([m.destino.status, m.payload.condPag, m.payload.formaPag], ['aprovado', '400', '3']);
+});
+
 test('mais de 100 linhas bloqueia', async () => {
   const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ hasNextPage: true }), opc);
   assert.equal(m.destino.status, 'bloqueado');
@@ -114,4 +142,31 @@ test('frete com desconto parcial entra no total e vai para o ERP', async () => {
 
 test('a consulta pede o frete já com desconto', () => {
   assert.match(Pedidos.CAMPOS, /currentShippingPriceSet \{ shopMoney \{ amount \} \}/);
+});
+
+// ---------------------------------------------------------------- listagem
+const Api = require('../services/shopifyApi');
+function lojaPaginada(t, paginas) {
+  const pedidas = [];
+  t.mock.method(Api, 'loja', () => ({ gql: async (q, v) => {
+    pedidas.push({ q, v });
+    const i = pedidas.length - 1;
+    return { orders: { nodes: paginas[i], pageInfo: { hasNextPage: i < paginas.length - 1, endCursor: `c${i}` } } };
+  } }));
+  return pedidas;
+}
+
+// Por data de criação, um pedido cancelado ou reembolsado depois de 7 dias nunca seria visto.
+test('a lista é por data de alteração, para ver cancelamento e reembolso tardios', async (t) => {
+  const pedidas = lojaPaginada(t, [[{ number: 1 }], [{ number: 2 }]]);
+  const r = await Pedidos.listarDesde('b2c', { dias: 7, agora: new Date('2026-12-18T12:00:00Z') });
+  assert.deepEqual(r, { pedidos: [{ number: 1 }, { number: 2 }], truncado: false });
+  assert.equal(pedidas[0].v.q, 'updated_at:>=2026-12-11');
+  assert.match(pedidas[0].q, /sortKey: UPDATED_AT/);
+  assert.equal(pedidas[1].v.depois, 'c0');
+});
+
+test('a lista avisa quando bate no teto', async (t) => {
+  lojaPaginada(t, [[{ number: 1 }, { number: 2 }], [{ number: 3 }]]);
+  assert.deepEqual(await Pedidos.listarDesde('b2c', { max: 2 }), { pedidos: [{ number: 1 }, { number: 2 }], truncado: true });
 });

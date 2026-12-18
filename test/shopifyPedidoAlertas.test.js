@@ -31,7 +31,7 @@ test('seleciona travado, parado e cancelado uma vez só', () => {
   const r = A.selecionar(linhas, agora);
   assert.deepEqual(r.map((x) => [x.loja, x.numero, x.tipo]), [['b2c', 1, 'travado'], ['b2c', 2, 'parado'], ['b2b', 3, 'cancelado']]);
   assert.equal(r[1].texto, 'B2C #2 — parado há 8,0 h úteis em aguardando_cadastro: cliente não cadastrado no Protheus');
-  assert.equal(r[2].texto, 'B2B #3 — cancelado na loja depois de ir ao ERP (pedido 098765): cancelar no Protheus');
+  assert.equal(r[2].texto, 'B2B #3 — cancelado ou reembolsado na loja depois de ir ao ERP (pedido 098765): cancelar ou ajustar no Protheus');
 });
 
 function pgCom(rows) {
@@ -90,4 +90,16 @@ test('a consulta dos alertas alcança aprovado com erro e parcial', async () => 
   assert.match(sql, /status = 'aprovado' AND erro IS NOT NULL/);
   assert.match(sql, /erro LIKE 'PARCIAL:%'/);
   assert.match(sql, /SELECT[^;]*\berro\b[^;]*FROM/);
+});
+
+test('aviso de ciclo quebrado diz a loja, há quanto tempo e o erro', async () => {
+  const enviados = [];
+  const enviar = async (m) => { enviados.push(m); };
+  const falha = { loja: 'b2c', rodadas: 3, erros: ['ler a loja: Shopify: HTTP 503'] };
+  assert.equal(await A.avisarFalha(falha, { emails: 'a@exemplo.com', enviar }), true);
+  assert.equal(enviados[0].subject, '[Intranet] Integração de pedidos da loja B2C com erro');
+  assert.match(enviados[0].text, /3 rodadas seguidas/);
+  assert.match(enviados[0].text, /- ler a loja: Shopify: HTTP 503/);
+  assert.equal(await A.avisarFalha(falha, { emails: '', enviar }), false);
+  assert.equal(enviados.length, 1);
 });
