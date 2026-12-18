@@ -1,4 +1,4 @@
--- 158 — Pedido Shopify por LOJA (B2B e B2C) — 18/12/2026
+-- 159 — Pedido Shopify por LOJA (B2B e B2C) — 18/12/2026
 --
 -- A loja B2C ("Portal Gnatus B2C", ri01cu-za.myshopify.com) passa a mandar pedidos ao
 -- Protheus pelo mesmo caminho da B2B (staging MURO.dbo.SZ6010). As duas lojas numeram
