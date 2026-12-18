@@ -83,8 +83,17 @@ const BoletoVortx = R('services/boletoVortx.js');
   const op = BoletoPdf.opcoesPdfBoleto({ bko, r, pagador: { nome: 'CLIENTE TESTE' },
     se1: { emissao: '20260716', jurosDia: 0, multaPct: 0 }, venctoCalc: '20270512', lin, beneficiarioGnatus: BENEF });
   assert.strictEqual(op.banco, '310');
-  assert.strictEqual(op.beneficiario.nome, BENEF.nome);               // beneficiario = Gnatus (decisao 24/11)
-  assert.strictEqual(op.beneficiarioFinal, null);
+  // Beneficiario = fundo e sacador = Gnatus, como a Vortx emite (decisao 18/12).
+  assert.strictEqual(op.beneficiario.nome, 'DEL MONTE FUNDO DE INVESTIMENTO EM DIREITOS CREDITORIOS MULTISEGMENTOS');
+  assert.strictEqual(op.beneficiario.cnpj, '14605855000150');
+  assert.strictEqual(op.beneficiario.endereco, '');                   // o endereco da Gnatus nao pode sair no fundo
+  assert.strictEqual(op.beneficiarioFinal.cnpj, '09609356000100');
+  assert.strictEqual(op.labelBeneficiarioFinal, 'Sacador/Avalista');
+  // Itau/Santander continuam com a Gnatus como beneficiaria e sem sacador.
+  const opItau = BoletoPdf.opcoesPdfBoleto({ bko: PortadorCessao.dadosBoleto({ banco: '341', agencia: '0298', conta: '25776' }),
+    r, pagador: { nome: 'X' }, se1: {}, venctoCalc: '20270512', lin, beneficiarioGnatus: BENEF });
+  assert.strictEqual(opItau.beneficiario.nome, BENEF.nome);
+  assert.strictEqual(opItau.beneficiarioFinal, null);
   assert.strictEqual(op.nossoNumero, '00010008878-9');
   assert.strictEqual(op.agencia, '1');
   assert.strictEqual(op.codigoBeneficiario, '11974615-4');
@@ -115,6 +124,26 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(BoletoVortx.vencimentoRegistrado({ vencimento: '20270111', vencto: '20270110' }), '20270111');
   assert.strictEqual(BoletoVortx.vencimentoRegistrado({ vencimento: '', vencto: '20270110' }), '20270110');   // VENCREA vazio
   assert.strictEqual(BoletoDocumento.vencimentoDoBoleto({ vencimento_banco: '20270111', vencimento: '20270111' }, { venctoOriginal: '20270110' }), '20270111');
+
+  // 310 sem vencimento_banco (entrou pelo adotar-SE1, lote 74): VENCREA, nao VENCTO.
+  // Os outros bancos continuam pelo E1_VENCTO.
+  const semBanco = { vencimento_banco: null, vencimento: '20270531' };
+  assert.strictEqual(BoletoDocumento.vencimentoDoBoleto({ ...semBanco, banco_cod: '310' }, { venctoOriginal: '20270530' }), '20270531');
+  assert.strictEqual(BoletoDocumento.vencimentoDoBoleto({ ...semBanco, banco_cod: '341' }, { venctoOriginal: '20270530' }), '20270530');
+
+  // ---- 5.2.1) Portal do cliente: a linha publicada segue a mesma regra do PDF ----
+  const tPortal = (o) => ({ prefixo: 'PED', numero: '092457', parcela: '02', tipo: 'DP', cliente_cod: '169971', cliente_loja: '01',
+    cliente_nome: 'X', cliente_doc: '00000000191', email: '', ddd: '', dddcel: '', tel: '', emissao: '20261101',
+    vencimento: '20270531', vencto_original: '20270530', valor: 1402.52, saldo: 1402.52, baixa: '', valor_pago: 0, atraso: -100, ...o });
+  const bPortal = (o) => ({ prefixo: 'PED', numero: '092457', parcela: '02', cliente_cod: '169971', cliente_loja: '01',
+    nosso_numero: '00010009986', status_banco: 'REGISTRADO', vencimento_banco: null, banco_cod: '310', banco_agencia: '0001', banco_conta: '11974615', ...o });
+  const espelho = await R('services/portalEspelho.js').montar({ services: {
+    Protheus: { connectAndQuery: async () => [tPortal({}), tPortal({ numero: '092458' })] },
+    Pg: { connectAndQuery: async (sql) => { assert.ok(/r\.vencimento_banco/.test(sql)); return [bPortal({}),
+      bPortal({ numero: '092458', banco_cod: '341', banco_agencia: '0298', banco_conta: '25776', nosso_numero: '08345215' })]; } } } });
+  const fator = (it) => it.codigo_barras.slice(5, 9);
+  assert.strictEqual(fator(espelho.itens[0]), '1828');                // 310: 31/05/2027
+  assert.strictEqual(fator(espelho.itens[1]), '1827');                // Itau: 30/05/2027, como sempre foi
 
   // ---- 5.3) Multa e mora da remessa na ficha (001524: 3.500,00 e 2.425,00) ----
   assert.deepStrictEqual(bko.regrasCobranca, { estilo: 'vortx', multaPct: 2, jurosMesPct: 2.03 });

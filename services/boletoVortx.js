@@ -3,8 +3,10 @@
 //
 // O que e' diferente dos outros bancos:
 //   - A Gnatus gera o nosso numero (E1_NUMBCO, 11 digitos, faixa do SEE 102) e
-//     emite o boleto. Beneficiario = Gnatus (decisao do usuario, 24/11/2026);
-//     so a conta e' a da Vortx (SA6 recno 171 "DEL MONTE").
+//     emite o boleto. Na ficha o BENEFICIARIO e' o fundo Del Monte e a Gnatus
+//     vem como sacador/avalista, igual ao boleto que a propria Vortx emite
+//     (decisao do usuario, 18/12/2026 — antes, 24/11, saia a Gnatus). A conta
+//     e' a da Vortx (SA6 recno 171 "DEL MONTE").
 //   - NAO HA ARQUIVO DE RETORNO: o layout da Vortx ("Banco 310 - V1.1") so tem
 //     remessa. Logo nada marca o titulo como registrado (E1_OCORREN fica vazio).
 //     O titulo so entra no fluxo de boletos quando o financeiro CONFIRMA o
@@ -45,6 +47,13 @@ const BANCO = '310';
 // de teste, entao esses 4 titulos NAO estao registrados na Vortx e o boleto
 // deles nunca pode ir a cliente (handoff do Diego, 24/11/2026).
 const BORDEROS_TESTE_FIXOS = ['001523'];
+
+// Como a Vortx imprime (docs/financeiro/Del Monte/NetFactorBoleto...pdf).
+const BENEFICIARIO = {
+  nome: 'DEL MONTE FUNDO DE INVESTIMENTO EM DIREITOS CREDITORIOS MULTISEGMENTOS',
+  cnpj: '14605855000150'
+};
+const SACADOR = { nome: 'GNATUS PRODUTOS MEDICOS E ODONTOLOGICOS LTDA', cnpj: '09609356000100' };
 
 function config() {
   return {
@@ -89,13 +98,20 @@ function dadosBoleto({ agencia, conta } = {}) {
     agencia: trim(agencia) || c.agencia,
     conta: trim(conta) || c.conta,
     carteira: c.carteira,
+    // false de proposito, mesmo com o fundo como beneficiario: o flag quer dizer
+    // "o nosso numero e' do fundo e so vem no .RET" (adocao, sincronizacao e
+    // portal). No 310 o nosso numero e' o E1_NUMBCO gerado pelo Protheus.
     cessao: false,
+    beneficiarioFinal: BENEFICIARIO,
     // Multa e mora que a remessa mandou a Vortx (ver cabecalho). Impressas na ficha.
     regrasCobranca: { estilo: 'vortx', multaPct: c.multaPct, jurosMesPct: c.jurosMesPct },
     pdf: {
       agenciaImpressa: String(Number(c.agencia)) + (c.agenciaDv ? `-${c.agenciaDv}` : ''),
       codigoBeneficiario: `${c.conta}-${c.contaDv}`,
-      carteiraImpressa: String(Number(c.carteira))
+      carteiraImpressa: String(Number(c.carteira)),
+      beneficiarioSemEndereco: true,      // a ficha da Vortx nao traz endereco do fundo
+      labelBeneficiarioFinal: 'Sacador/Avalista',
+      sacador: SACADOR
     }
   };
 }

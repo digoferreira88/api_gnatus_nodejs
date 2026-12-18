@@ -10,6 +10,7 @@
 const ProtheusBoleto = require('./protheusBoleto');
 const BoletoPdf = require('./boletoPdf');
 const PortadorCessao = require('./portadorCessao');
+const BoletoVortx = require('./boletoVortx');
 
 const trim = (v) => String(v || '').trim();
 const N = (v) => Number(v || 0);
@@ -38,8 +39,16 @@ const SQL_DATA_BORDERO = `(SELECT MAX(RTRIM(sea.EA_DATABOR)) FROM SEA010 sea WIT
  *   2. E1_VENCTO (Santander/Itau registram por ele; titulo prorrogado depois
  *      do borderô continua com o boleto do vencimento original);
  *   3. o vencimento do lote.
+ *
+ * Banco 310 (Vortx) sem `vencimento_banco`: vale o do lote (E1_VENCREA), que e'
+ * o que a remessa registra, e nao o E1_VENCTO. Acontece com titulo que entrou
+ * pelo "adotar SE1" em vez da confirmacao do borderô (lote 74, 30/11/2026).
+ * `r.banco_cod` precisa vir na consulta de quem chama.
  */
 function vencimentoDoBoleto(r, se1) {
+  if (r && BoletoVortx.ehVortx(r.banco_cod)) {
+    return trim(r.vencimento_banco) || trim(r.vencimento) || trim(se1 && se1.venctoOriginal);
+  }
   return trim(r && r.vencimento_banco) || trim(se1 && se1.venctoOriginal) || trim(r && r.vencimento);
 }
 

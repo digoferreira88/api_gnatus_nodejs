@@ -22,6 +22,7 @@
 const ProtheusBoleto = require('./protheusBoleto');
 const PortadorCessao = require('./portadorCessao');
 const LinhaDigitavel = require('./linhaDigitavel');
+const BoletoDocumento = require('./boletoDocumento');
 
 const trim = (v) => String(v == null ? '' : v).trim();
 const soDig = (v) => String(v == null ? '' : v).replace(/\D/g, '');
@@ -82,7 +83,7 @@ async function lerTitulos(Protheus) {
 async function lerBoletos(Pg) {
   const linhas = await Pg.connectAndQuery(
     `SELECT r.prefixo, r.numero, r.parcela, r.cliente_cod, r.cliente_loja,
-            r.nosso_numero, r.status_banco,
+            r.nosso_numero, r.status_banco, r.vencimento_banco,
             l.banco_cod, l.banco_agencia, l.banco_conta
        FROM tab_boleto_envio_lote_retorno r
        JOIN tab_boleto_envio_lote l ON l.id = r.id_lote
@@ -135,7 +136,11 @@ async function montar(app) {
             banco: bko.banco, agencia: bko.agencia, conta: bko.conta, carteira: bko.carteira,
             nossoNumero: trim(b.nosso_numero),
             valor: N(t.valor),
-            vencimento: trim(t.vencto_original) || trim(t.vencimento)
+            // Mesma regra do PDF: a linha que o cliente copia e a do boleto que
+            // ele baixa tem de ser a mesma (18/12/2026: no 310 nao eram).
+            vencimento: BoletoDocumento.vencimentoDoBoleto(
+              { banco_cod: b.banco_cod, vencimento_banco: b.vencimento_banco, vencimento: t.vencimento },
+              { venctoOriginal: t.vencto_original })
           });
           linha = trim(r.body?.linha_digitavel) || null;
           barras = trim(r.body?.codigo_barras) || null;
@@ -255,7 +260,6 @@ const PDFS_POR_RODADA = Number(process.env.PORTAL_PDFS_POR_RODADA) || 120;
 // Então o PDF viaja no espelho, em base64, só para quem tem 2ª via liberada.
 async function anexarPdfs(app) {
   const { Pg } = app.services;
-  const BoletoDocumento = require('./boletoDocumento');
 
   const alvos = await Pg.connectAndQuery(
     `SELECT e.id, e.ref,

@@ -399,10 +399,11 @@ function opcoesPdfBoleto({ bko, r, pagador, se1, venctoCalc, lin, beneficiarioGn
       : trim(r.numero);
   return {
     banco: bko.banco,
-    beneficiario: bko.cessao && bko.beneficiarioFinal
+    // Fundo como beneficiario: cessao (044/699) e o 310 (Del Monte), que nao e' cessao.
+    beneficiario: bko.beneficiarioFinal
       ? { ...bko.beneficiarioFinal, endereco: pdf.beneficiarioSemEndereco ? '' : beneficiarioGnatus.endereco }  // cedido: quem cobra e' o FUNDO
       : beneficiarioGnatus,
-    beneficiarioFinal: bko.cessao ? (pdf.sacador || beneficiarioGnatus) : null,                              // sacador/avalista = Gnatus
+    beneficiarioFinal: bko.cessao || bko.beneficiarioFinal ? (pdf.sacador || beneficiarioGnatus) : null,     // sacador/avalista = Gnatus
     labelBeneficiarioFinal: pdf.labelBeneficiarioFinal,
     pagador,
     valor: N(r.valor),
