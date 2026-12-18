@@ -30,6 +30,22 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 // NÃO cabe — por isso a chave é o order_number (o #1001 que o cliente vê).
 const LIMITE_INT = 2147483647;
 
+// ⚠️ O Z6_IDPORTAL é COMPARTILHADO com o portal B2B antigo, que já usou a faixa
+// 1.223 a 104.434 (11.010 pedidos). Os números de pedido do Shopify começam em 1001
+// e crescem de 1 em 1 — ou seja, colidiriam com o portal já no #1223.
+//
+// Colisão aqui é silenciosa e grave: o teste de idempotência veria as linhas antigas
+// do portal, concluiria "já enviado" e o pedido do cliente nunca chegaria ao ERP sem
+// ninguém perceber. Além disso, um id abaixo da marca d'água do portal provavelmente
+// nem é lido pela rotina ADVPL.
+//
+// Por isso deslocamos para uma faixa que o portal nunca usou e nunca vai alcançar.
+// 500.000 + número do pedido: fica acima do máximo do portal, cabe folgado no int
+// (teto 2.147.483.647) e identifica a origem só de olhar.
+const OFFSET_SHOPIFY = 500000;
+const idStaging = (orderNumber) => OFFSET_SHOPIFY + Number(orderNumber || 0);
+const numeroDoPedido = (idStaging) => Number(idStaging || 0) - OFFSET_SHOPIFY;
+
 // ⚠️ Documento zerado NÃO é "ausente": a SA1 tem 8.699 clientes com CGC vazio, 10 com
 // '00000000000' e 1 com '00000000000000'. Um CNPJ de zeros casa com um cliente REAL
 // (testado: resolveu para um cadastro de verdade). Pedido com documento inválido iria
@@ -73,7 +89,7 @@ function validar(pedido) {
   const erros = [];
   const id = num(pedido.orderNumber);
   if (!Number.isInteger(id) || id <= 0) erros.push('orderNumber precisa ser inteiro positivo');
-  if (id > LIMITE_INT) erros.push(`orderNumber ${id} não cabe no Z6_IDPORTAL (int)`);
+  if (idStaging(id) > LIMITE_INT) erros.push(`orderNumber ${id} deslocado não cabe no Z6_IDPORTAL (int)`);
 
   const cnpj = soDig(pedido.cnpj);
   if (!cnpj) erros.push('CNPJ ausente — é por ele que o ERP resolve o cliente');
@@ -96,7 +112,7 @@ function validar(pedido) {
 async function jaEnviado(Protheus, orderNumber) {
   const r = await Protheus.connectAndQuery(
     `SELECT COUNT(*) n, MAX(RTRIM(ISNULL(Z6_NUM,''))) pedido
-       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: num(orderNumber) });
+       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber) });
   return { linhas: Number(r[0]?.n || 0), pedidoErp: trim(r[0]?.pedido) };
 }
 
@@ -125,7 +141,7 @@ async function enviar(Protheus, pedido) {
         qtd: num(it.quantidade),
         preco: num(it.preco),
         cnpj,
-        id: num(pedido.orderNumber),
+        id: idStaging(pedido.orderNumber),
         cond: trim(pedido.condPag),
         forma: trim(pedido.formaPag),
         tabela: trim(pedido.tabelaPreco),
@@ -145,7 +161,7 @@ async function lerRetorno(Protheus, orderNumber) {
     `SELECT COUNT(*) linhas,
             SUM(CASE WHEN RTRIM(ISNULL(Z6_NUM,'')) <> '' THEN 1 ELSE 0 END) com_numero,
             MAX(RTRIM(ISNULL(Z6_NUM,''))) pedido
-       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: num(orderNumber) });
+       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber) });
   const linhas = Number(r[0]?.linhas || 0);
   const comNumero = Number(r[0]?.com_numero || 0);
   return {
@@ -182,4 +198,4 @@ async function resolverCliente(Protheus, cnpj) {
   };
 }
 
-module.exports = { enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, TABELA };
+module.exports = { enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, idStaging, numeroDoPedido, TABELA };
