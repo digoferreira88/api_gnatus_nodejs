@@ -11,7 +11,7 @@ const Ciclo = require('../../services/shopifyPedidoCiclo');
 const ShopifyApi = require('../../services/shopifyApi');
 const { temPerm } = require('../universidade/_perms');
 
-const SO_FINANCEIRO = new Set(['cond_pag', 'forma_pag', 'credito_score', 'credito_resumo', 'decisao_motivo', 'decidido_por']);
+const SO_FINANCEIRO = new Set(['cond_pag', 'forma_pag', 'credito_score', 'credito_resumo', 'decisao_motivo', 'decidido_por', 'simulacao']);
 
 // O serviço Pg devolve cada coluna duas vezes (minúscula e MAIÚSCULA). A tela usa só
 // as minúsculas; as maiúsculas saem para o dado de crédito não sobrar na resposta de
@@ -42,7 +42,7 @@ const rota = (app) => ({
       const status = financeiro ? String(req.query.status || '').trim() : 'aguardando_cadastro';
 
       const linhas = await Pg.connectAndQuery(
-        `SELECT loja, order_number, cnpj, cliente_erp, itens, valor, frete, cond_pag, forma_pag,
+        `SELECT p.loja, p.order_number, cnpj, cliente_erp, itens, valor, frete, cond_pag, forma_pag,
                 status, motivo, pedido_erp, erro, cadastro, cadastro_erro, cadastro_tentativas,
                 decidido_por, decisao_motivo, credito_score, credito_resumo,
                 TO_CHAR(recebido_em   AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') recebido,
@@ -51,12 +51,17 @@ const rota = (app) => ({
                 TO_CHAR(enviado_em    AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') enviado,
                 TO_CHAR(confirmado_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') confirmado,
                 TO_CHAR(cancelado_loja_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') cancelado_loja,
+                TO_CHAR(simulado_em   AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') simulado,
+                CASE WHEN simulado_em IS NOT NULL THEN
+                  (SELECT g.detalhe FROM tab_shopify_pedido_log g
+                    WHERE g.loja = p.loja AND g.order_number = p.order_number AND g.acao = 'simulado'
+                    ORDER BY g.id DESC LIMIT 1) END simulacao,
                 ROUND((EXTRACT(EPOCH FROM (NOW() - status_desde)) / 3600)::numeric, 1)::float horas_no_status,
                 ROUND((EXTRACT(EPOCH FROM (NOW() - enviado_em)) / 3600)::numeric, 1)::float horas_desde_envio
-           FROM tab_shopify_pedido
-          WHERE (@loja::text IS NULL OR loja = @loja)
-            AND (@st::text IS NULL OR status = @st)
-          ORDER BY recebido_em DESC LIMIT @lim`,
+           FROM tab_shopify_pedido p
+          WHERE (@loja::text IS NULL OR p.loja = @loja)
+            AND (@st::text IS NULL OR p.status = @st)
+          ORDER BY p.recebido_em DESC LIMIT @lim`,
         { loja: loja || null, st: status || null, lim: limite });
 
       const pedidos = linhas.map((l) => linhaVisivel(l, financeiro));
