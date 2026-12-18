@@ -3,23 +3,41 @@
 //
 // O que e' diferente dos outros bancos:
 //   - A Gnatus gera o nosso numero (E1_NUMBCO, 11 digitos, faixa do SEE 102) e
-//     emite o boleto. Beneficiario = Gnatus (decisao do usuario, 24/11/2026);
-//     so a conta e' a da Vortx (SA6 recno 171 "DEL MONTE").
+//     emite o boleto. Na ficha o BENEFICIARIO e' o fundo Del Monte e a Gnatus
+//     vem como sacador/avalista, igual ao boleto que a propria Vortx emite
+//     (decisao do usuario, 18/12/2026 — antes, 24/11, saia a Gnatus). A conta
+//     e' a da Vortx (SA6 recno 171 "DEL MONTE").
 //   - NAO HA ARQUIVO DE RETORNO: o layout da Vortx ("Banco 310 - V1.1") so tem
 //     remessa. Logo nada marca o titulo como registrado (E1_OCORREN fica vazio).
 //     O titulo so entra no fluxo de boletos quando o financeiro CONFIRMA o
 //     borderô, depois que a DelMonte confirmar o recebimento do arquivo
 //     (POST /financeiro/boleto-310-confirmar). Ate la nao sai PDF nem disparo.
-//   - O campo livre leva agencia e conta COM digito. O SA6 nao tem o digito da
-//     agencia (A6_DVAGE vazio): 0001-9 vem do manual e confere com o modulo 11.
-//     O da conta (4) e' o A6_DVCTA. Os dois ficam aqui, com override por .env.
+//   - O campo livre leva a agencia em 4 posicoes SEM digito ("0001") e a conta
+//     COM digito (A6_DVCTA = 4). Conferido em 18/12/2026 contra um boleto
+//     emitido pela propria Vortx (PED/098595/03): a leitura antiga "0001-9 ->
+//     0019" gerava linha diferente da registrada. Override por .env.
 //
 // Override por .env (sem deploy):
 //   BANCO_310_AGENCIA / _AGENCIA_DV / _CONTA / _CONTA_DV / _CARTEIRA
 //   BANCO_310_BORDEROS_TESTE=001523,...  (somados ao 001523 fixo)
+//   BANCO_310_MULTA_PCT=2 / BANCO_310_JUROS_MES=2.03  (as regras da remessa)
+//
+// Respostas do Diego (handoff 25/11/2026 15:31), conferidas na remessa real
+// CG24112026gnatusprod.rem (borderô 001524) e no layout VORTX310.REM:
+//   - VENCIMENTO registrado = E1_VENCREA (posicoes 121-126), caindo no E1_VENCTO
+//     so se o VENCREA estiver vazio. Os outros bancos da intranet usam o VENCTO;
+//     aqui o registrado fica gravado na confirmacao do borderô
+//     (`vencimento_banco`), como no Acreditar.
+//   - MULTA e MORA vao na remessa, nao na SE1 (E1_MULTA/E1_VALJUR zerados):
+//     066 = '2' + 067-070 = '0200' (2%) e 161-173 = saldo x 2,03% / 30 por dia.
+//     A ficha tem de imprimir as duas.
 
 const trim = (v) => String(v == null ? '' : v).trim();
 const env = (k) => trim(process.env[k]);
+const envNum = (k, padrao) => {
+  const n = parseFloat(env(k).replace(',', '.'));
+  return Number.isFinite(n) && n >= 0 ? n : padrao;
+};
 const soDig = (v) => trim(v).replace(/\D/g, '');
 const semZeros = (v) => soDig(v).replace(/^0+(?=\d)/, '');
 
@@ -30,18 +48,30 @@ const BANCO = '310';
 // deles nunca pode ir a cliente (handoff do Diego, 24/11/2026).
 const BORDEROS_TESTE_FIXOS = ['001523'];
 
+// Como a Vortx imprime (docs/financeiro/Del Monte/NetFactorBoleto...pdf).
+const BENEFICIARIO = {
+  nome: 'DEL MONTE FUNDO DE INVESTIMENTO EM DIREITOS CREDITORIOS MULTISEGMENTOS',
+  cnpj: '14605855000150'
+};
+const SACADOR = { nome: 'GNATUS PRODUTOS MEDICOS E ODONTOLOGICOS LTDA', cnpj: '09609356000100' };
+
 function config() {
   return {
     banco: BANCO,
     nome: 'Vortx DTVM',
     nomeCurto: 'Vortx',
     agencia: env('BANCO_310_AGENCIA') || '0001',
-    agenciaDv: env('BANCO_310_AGENCIA_DV') || '9',
+    agenciaDv: env('BANCO_310_AGENCIA_DV'),          // vazio: a Vortx nao usa digito de agencia
     conta: env('BANCO_310_CONTA') || '11974615',
     contaDv: env('BANCO_310_CONTA_DV') || '4',
-    carteira: env('BANCO_310_CARTEIRA') || '021'
+    carteira: env('BANCO_310_CARTEIRA') || '021',
+    multaPct: envNum('BANCO_310_MULTA_PCT', 2),
+    jurosMesPct: envNum('BANCO_310_JUROS_MES', 2.03)
   };
 }
+
+/** Vencimento que a remessa registrou na Vortx: E1_VENCREA, senao E1_VENCTO (YYYYMMDD). */
+const vencimentoRegistrado = (t) => trim(t && t.vencimento) || trim(t && t.vencto);
 
 const ehVortx = (banco) => trim(banco) === BANCO;
 
@@ -58,8 +88,8 @@ function coordenadas({ agencia, conta } = {}) {
 
 /**
  * Dados efetivos do boleto (mesmo formato do PortadorCessao.dadosBoleto), com o
- * layout da ficha: "Agencia / Cod. Beneficiario" = 0001-9/11974615-4 (manual,
- * p. 24) e carteira impressa 21 (a do nosso numero).
+ * layout da ficha como a Vortx emite: "Agencia / Cod. Beneficiario" =
+ * "1 / 11974615-4" e carteira impressa 21 (a do nosso numero).
  */
 function dadosBoleto({ agencia, conta } = {}) {
   const c = config();
@@ -68,11 +98,20 @@ function dadosBoleto({ agencia, conta } = {}) {
     agencia: trim(agencia) || c.agencia,
     conta: trim(conta) || c.conta,
     carteira: c.carteira,
+    // false de proposito, mesmo com o fundo como beneficiario: o flag quer dizer
+    // "o nosso numero e' do fundo e so vem no .RET" (adocao, sincronizacao e
+    // portal). No 310 o nosso numero e' o E1_NUMBCO gerado pelo Protheus.
     cessao: false,
+    beneficiarioFinal: BENEFICIARIO,
+    // Multa e mora que a remessa mandou a Vortx (ver cabecalho). Impressas na ficha.
+    regrasCobranca: { estilo: 'vortx', multaPct: c.multaPct, jurosMesPct: c.jurosMesPct },
     pdf: {
-      agenciaImpressa: `${c.agencia}-${c.agenciaDv}`,
+      agenciaImpressa: String(Number(c.agencia)) + (c.agenciaDv ? `-${c.agenciaDv}` : ''),
       codigoBeneficiario: `${c.conta}-${c.contaDv}`,
-      carteiraImpressa: String(Number(c.carteira))
+      carteiraImpressa: String(Number(c.carteira)),
+      beneficiarioSemEndereco: true,      // a ficha da Vortx nao traz endereco do fundo
+      labelBeneficiarioFinal: 'Sacador/Avalista',
+      sacador: SACADOR
     }
   };
 }
@@ -130,4 +169,4 @@ function planejarConfirmacao({ bordero, titulos, emLotes }) {
   return out;
 }
 
-module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, borderosTeste, ehBorderoTeste, planejarConfirmacao, chaveDe, tituloDe };
+module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, vencimentoRegistrado, borderosTeste, ehBorderoTeste, planejarConfirmacao, chaveDe, tituloDe };

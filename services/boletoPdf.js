@@ -332,8 +332,16 @@ const fmtPct = (v) => String(Number(v)).replace('.', ',');
 // ao do boleto modelo de cada fundo:
 //   BFC       docs/financeiro/boleto bfc.pdf
 //   Acreditar docs/FIDIC/Acreditar/002043_05.pdf (estilo 'acreditar')
-function montarInstrucoesFundo({ protestoDiasUteis, multaPct, jurosDiaPct, valor, estilo }) {
+function montarInstrucoesFundo({ protestoDiasUteis, multaPct, jurosDiaPct, jurosMesPct, valor, estilo }) {
   const out = [];
+  // 310 Vortx: o que a remessa VORTX310.REM registra — multa em % do saldo e
+  // mora por dia = saldo x juros ao mes / 30, no centavo (R$ 3.500,00 ->
+  // multa R$ 70,00 e R$ 2,37/dia no borderô 001524).
+  if (estilo === 'vortx') {
+    if (multaPct) out.push(`APÓS O VENCIMENTO, COBRAR MULTA DE ${fmtPct(multaPct)}% (R$ ${fmtValor(arred2(N(valor) * multaPct / 100))})`);
+    if (jurosMesPct) out.push(`JUROS DE MORA DE R$ ${fmtValor(arred2(N(valor) * jurosMesPct / 100 / 30))} POR DIA DE ATRASO`);
+    return out;
+  }
   if (estilo === 'acreditar') {
     if (multaPct) out.push(`COBRAR MULTA DE R$ ${fmtValor(arred2(N(valor) * multaPct / 100))} APÓS O VENCIMENTO`);
     if (jurosDiaPct) out.push(`JUROS MORATÓRIOS DE R$ ${fmtValor(arred2(N(valor) * jurosDiaPct / 100))}`);
@@ -391,10 +399,11 @@ function opcoesPdfBoleto({ bko, r, pagador, se1, venctoCalc, lin, beneficiarioGn
       : trim(r.numero);
   return {
     banco: bko.banco,
-    beneficiario: bko.cessao && bko.beneficiarioFinal
+    // Fundo como beneficiario: cessao (044/699) e o 310 (Del Monte), que nao e' cessao.
+    beneficiario: bko.beneficiarioFinal
       ? { ...bko.beneficiarioFinal, endereco: pdf.beneficiarioSemEndereco ? '' : beneficiarioGnatus.endereco }  // cedido: quem cobra e' o FUNDO
       : beneficiarioGnatus,
-    beneficiarioFinal: bko.cessao ? (pdf.sacador || beneficiarioGnatus) : null,                              // sacador/avalista = Gnatus
+    beneficiarioFinal: bko.cessao || bko.beneficiarioFinal ? (pdf.sacador || beneficiarioGnatus) : null,     // sacador/avalista = Gnatus
     labelBeneficiarioFinal: pdf.labelBeneficiarioFinal,
     pagador,
     valor: N(r.valor),

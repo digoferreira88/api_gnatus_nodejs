@@ -138,7 +138,7 @@ module.exports = (app) => ({
       // ===== Colunas (fmt: t=texto, m=dinheiro, q=qtd, p=%, i=int, d=data) =====
       const M = '#,##0.00', P = '0.00"%"';
       const cols = [
-        { h:'Tipo', w:24, f:'t' }, { h:'Filial', w:6, f:'t', c:1 }, { h:'Emissão', w:11, f:'d' }, { h:'Data Entrega', w:12, f:'d' },
+        { h:'Tipo', w:24, f:'t' }, { h:'Filial', w:6, f:'t', c:1 }, { h:'Emissão', w:11, f:'d' }, { h:'Data Faturamento', w:17, f:'d' },
         { h:'Dias', w:6, f:'i' }, { h:'Gera TP', w:8, f:'t', c:1 }, { h:'Forma Pagto', w:16, f:'t' }, { h:'Cond. Pagto', w:18, f:'t' },
         { h:'Pedido', w:10, f:'t' }, { h:'Expresso', w:9, f:'t', c:1 }, { h:'Pode Fat.Parcial', w:10, f:'t', c:1 }, { h:'Estatus', w:34, f:'t' },
         { h:'NF', w:10, f:'t' }, { h:'Cod.Vend', w:9, f:'t' }, { h:'Vendedor', w:24, f:'t' }, { h:'Cod.Vend2', w:9, f:'t' },

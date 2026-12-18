@@ -104,7 +104,7 @@ module.exports = (app) => ({
         valor_a_confirmar: arred2(plano.a_confirmar.reduce((s, t) => s + N(t.valor), 0)),
         a_confirmar_lista: plano.a_confirmar.map((t) => ({
           titulo: BoletoVortx.tituloDe(t), cliente: `${trim(t.cliente_cod)}/${trim(t.cliente_loja)} ${trim(t.cliente_nome)}`.trim(),
-          valor: N(t.valor), vencimento: trim(t.vencto) || trim(t.vencimento),
+          valor: N(t.valor), vencimento: BoletoVortx.vencimentoRegistrado(t),
           nosso_numero: LinhaDigitavel.formatarNossoNumero(BoletoVortx.BANCO, t.numbco)
         })),
         ja_confirmados: plano.ja_confirmados.length,
@@ -134,13 +134,41 @@ module.exports = (app) => ({
           message: 'Só confirme depois que a DelMonte confirmar o recebimento do arquivo deste borderô (confirmado_delmonte).' });
       }
 
+      // Titulo confirmado ANTES de a intranet gravar o vencimento registrado
+      // (lote 310 com vencimento_banco vazio): preenche agora, senao a ficha
+      // sairia pelo E1_VENCTO e a linha nao bateria com a registrada na Vortx.
+      let vencimentosCorrigidos = 0;
+      for (const t of titulos) {
+        const venc = BoletoVortx.vencimentoRegistrado(t);
+        const lotes310 = (emLotes[BoletoVortx.chaveDe(t)] || []).filter((l) => l.banco_cod === BoletoVortx.BANCO);
+        if (!venc) continue;
+        for (const l of lotes310) {
+          const upd = await Pg.connectAndQuery(`
+            UPDATE tab_boleto_envio_lote_retorno
+               SET vencimento_banco = @venc
+             WHERE id_lote = @id AND COALESCE(prefixo, '') = @pre AND numero = @num
+               AND COALESCE(parcela, '') = @par AND cliente_cod = @cli AND cliente_loja = @loja
+               AND COALESCE(TRIM(vencimento_banco), '') = ''
+            RETURNING id`,
+            { venc, id: l.id_lote, pre: trim(t.prefixo), num: trim(t.numero), par: trim(t.parcela),
+              cli: trim(t.cliente_cod), loja: trim(t.cliente_loja) });
+          vencimentosCorrigidos += (upd || []).length;
+        }
+      }
+
       if (!plano.a_confirmar.length) {
-        return res.json({ ok: true, simular: false, confirmados: 0, lotes: [], ...resumo, mensagem: 'Nada novo a confirmar.' });
+        return res.json({ ok: true, simular: false, confirmados: 0, lotes: [], vencimentos_corrigidos: vencimentosCorrigidos, ...resumo,
+          mensagem: vencimentosCorrigidos
+            ? `Nada novo a confirmar; vencimento registrado gravado em ${vencimentosCorrigidos} título(s) já confirmado(s).`
+            : 'Nada novo a confirmar.' });
       }
 
       const quem = trim(user?.NOME) || 'usuário';
+      // vencimento_banco = o que a remessa registrou na Vortx (E1_VENCREA): e'
+      // ele que a linha digitavel e o PDF usam (BoletoDocumento.vencimentoDoBoleto).
       const adocao = await BoletoAdotar.criarLotesRetroativos({
-        Pg, Protheus, user, titulos: plano.a_confirmar,
+        Pg, Protheus, user,
+        titulos: plano.a_confirmar.map((t) => ({ ...t, vencimento_banco: BoletoVortx.vencimentoRegistrado(t) })),
         rotulo: `borderô ${bordero} confirmado`,
         ocorrenciaDesc: 'Registro confirmado pela DelMonte (banco 310 sem retorno)',
         observacao: `Lote do banco 310 (Vortx/DelMonte) criado em ${new Date().toISOString()} por ${quem}, `
@@ -158,7 +186,7 @@ module.exports = (app) => ({
         meta: { ...resumo, lotes }
       });
 
-      return res.json({ ok: true, simular: false, confirmados: adocao.adotados || 0, lotes, ...resumo,
+      return res.json({ ok: true, simular: false, confirmados: adocao.adotados || 0, lotes, vencimentos_corrigidos: vencimentosCorrigidos, ...resumo,
         mensagem: `${adocao.adotados || 0} título(s) do borderô ${bordero} confirmados. Ficam disparáveis em "Disparar boletos".` });
     } catch (err) {
       console.error('boleto-310-confirmar:', err);
