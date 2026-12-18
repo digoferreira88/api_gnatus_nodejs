@@ -17,9 +17,24 @@
 // Override por .env (sem deploy):
 //   BANCO_310_AGENCIA / _AGENCIA_DV / _CONTA / _CONTA_DV / _CARTEIRA
 //   BANCO_310_BORDEROS_TESTE=001523,...  (somados ao 001523 fixo)
+//   BANCO_310_MULTA_PCT=2 / BANCO_310_JUROS_MES=2.03  (as regras da remessa)
+//
+// Respostas do Diego (handoff 25/11/2026 15:31), conferidas na remessa real
+// CG24112026gnatusprod.rem (borderô 001524) e no layout VORTX310.REM:
+//   - VENCIMENTO registrado = E1_VENCREA (posicoes 121-126), caindo no E1_VENCTO
+//     so se o VENCREA estiver vazio. Os outros bancos da intranet usam o VENCTO;
+//     aqui o registrado fica gravado na confirmacao do borderô
+//     (`vencimento_banco`), como no Acreditar.
+//   - MULTA e MORA vao na remessa, nao na SE1 (E1_MULTA/E1_VALJUR zerados):
+//     066 = '2' + 067-070 = '0200' (2%) e 161-173 = saldo x 2,03% / 30 por dia.
+//     A ficha tem de imprimir as duas.
 
 const trim = (v) => String(v == null ? '' : v).trim();
 const env = (k) => trim(process.env[k]);
+const envNum = (k, padrao) => {
+  const n = parseFloat(env(k).replace(',', '.'));
+  return Number.isFinite(n) && n >= 0 ? n : padrao;
+};
 const soDig = (v) => trim(v).replace(/\D/g, '');
 const semZeros = (v) => soDig(v).replace(/^0+(?=\d)/, '');
 
@@ -39,9 +54,14 @@ function config() {
     agenciaDv: env('BANCO_310_AGENCIA_DV') || '9',
     conta: env('BANCO_310_CONTA') || '11974615',
     contaDv: env('BANCO_310_CONTA_DV') || '4',
-    carteira: env('BANCO_310_CARTEIRA') || '021'
+    carteira: env('BANCO_310_CARTEIRA') || '021',
+    multaPct: envNum('BANCO_310_MULTA_PCT', 2),
+    jurosMesPct: envNum('BANCO_310_JUROS_MES', 2.03)
   };
 }
+
+/** Vencimento que a remessa registrou na Vortx: E1_VENCREA, senao E1_VENCTO (YYYYMMDD). */
+const vencimentoRegistrado = (t) => trim(t && t.vencimento) || trim(t && t.vencto);
 
 const ehVortx = (banco) => trim(banco) === BANCO;
 
@@ -69,6 +89,8 @@ function dadosBoleto({ agencia, conta } = {}) {
     conta: trim(conta) || c.conta,
     carteira: c.carteira,
     cessao: false,
+    // Multa e mora que a remessa mandou a Vortx (ver cabecalho). Impressas na ficha.
+    regrasCobranca: { estilo: 'vortx', multaPct: c.multaPct, jurosMesPct: c.jurosMesPct },
     pdf: {
       agenciaImpressa: `${c.agencia}-${c.agenciaDv}`,
       codigoBeneficiario: `${c.conta}-${c.contaDv}`,
@@ -130,4 +152,4 @@ function planejarConfirmacao({ bordero, titulos, emLotes }) {
   return out;
 }
 
-module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, borderosTeste, ehBorderoTeste, planejarConfirmacao, chaveDe, tituloDe };
+module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, vencimentoRegistrado, borderosTeste, ehBorderoTeste, planejarConfirmacao, chaveDe, tituloDe };

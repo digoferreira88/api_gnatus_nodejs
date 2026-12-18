@@ -86,6 +86,34 @@ const BoletoVortx = R('services/boletoVortx.js');
   const pdf = await BoletoPdf.gerarBoletoPdf(op);
   assert.ok(Buffer.isBuffer(pdf) && pdf.slice(0, 4).toString() === '%PDF');
 
+  // ---- 5.1) Gabarito do Diego (R44, handoff 25/11/2026 15:31): os 6 titulos ----
+  // dos borderôs 001523 e 001524, pelo vencimento REGISTRADO (E1_VENCREA).
+  const GABARITO = [
+    ['00010008877', 5557.01, '20270709', '31090.01903 11974.615400 00100.088772 7 18670000555701'],
+    ['00010008878', 5086.63, '20270512', '31090.01903 11974.615400 00100.088780 1 18090000508663'],
+    ['00010008879', 2535.76, '20271227', '31090.01903 11974.615400 00100.088798 1 20380000253576'],   // VENCTO 25/12
+    ['00010008880', 4083.35, '20270520', '31090.01903 11974.615400 00100.088806 3 18170000408335'],
+    ['00010008881', 3500.00, '20270111', '31090.01903 11974.615400 00100.088814 9 16880000350000'],   // VENCTO 10/01
+    ['00010008882', 2425.00, '20270105', '31090.01903 11974.615400 00100.088822 4 16820000242500']
+  ];
+  for (const [nn, valor, venc, linha] of GABARITO) {
+    const g = await ProtheusBoleto.linhaDigitavel({ banco: '310', agencia: '0001', conta: '11974615', nossoNumero: nn, valor, vencimento: venc });
+    assert.strictEqual(g.body.linha_digitavel, linha, `linha do NN ${nn}`);
+  }
+
+  // ---- 5.2) Vencimento do boleto = o registrado (VENCREA), nao o E1_VENCTO ----
+  const BoletoDocumento = R('services/boletoDocumento.js');
+  assert.strictEqual(BoletoVortx.vencimentoRegistrado({ vencimento: '20270111', vencto: '20270110' }), '20270111');
+  assert.strictEqual(BoletoVortx.vencimentoRegistrado({ vencimento: '', vencto: '20270110' }), '20270110');   // VENCREA vazio
+  assert.strictEqual(BoletoDocumento.vencimentoDoBoleto({ vencimento_banco: '20270111', vencimento: '20270111' }, { venctoOriginal: '20270110' }), '20270111');
+
+  // ---- 5.3) Multa e mora da remessa na ficha (001524: 3.500,00 e 2.425,00) ----
+  assert.deepStrictEqual(bko.regrasCobranca, { estilo: 'vortx', multaPct: 2, jurosMesPct: 2.03 });
+  const instr = (valor) => BoletoPdf.opcoesPdfBoleto({ bko, r: { ...r, valor }, pagador: { nome: 'X' },
+    se1: { jurosDia: 0, multaPct: 0 }, venctoCalc: '20270111', lin, beneficiarioGnatus: BENEF }).instrucoes;
+  assert.deepStrictEqual(instr(3500), ['APÓS O VENCIMENTO, COBRAR MULTA DE 2% (R$ 70,00)', 'JUROS DE MORA DE R$ 2,37 POR DIA DE ATRASO']);
+  assert.deepStrictEqual(instr(2425), ['APÓS O VENCIMENTO, COBRAR MULTA DE 2% (R$ 48,50)', 'JUROS DE MORA DE R$ 1,64 POR DIA DE ATRASO']);
+
   // ---- 6) Planejamento da confirmacao por borderô ----
   const se = (o) => ({ prefixo: 'PED', numero: '098700', parcela: '01', tipo: 'DP', cliente_cod: '170000', cliente_loja: '01',
     numbco: '00010008890', portador: '310', agencia: '0001', conta: '11974615', bordero: '001524',
@@ -119,7 +147,7 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(teste.bordero_teste, true);
 
   // ---- 7) Endpoint com Protheus/Postgres simulados ----
-  const SE1_001524 = [se({ numero: '098801', numbco: '00010008891', valor: 2500, saldo: 2500 }),
+  const SE1_001524 = [se({ numero: '098801', numbco: '00010008891', valor: 2500, saldo: 2500, vencimento: '20270111', vencto: '20270110' }),
                       se({ numero: '098802', numbco: '00010008892', valor: 3425, saldo: 3425 })];
   const pgLog = [];
   const Pg = { connectAndQuery: async (sql, p) => {
@@ -156,6 +184,8 @@ const BoletoVortx = R('services/boletoVortx.js');
   assert.strictEqual(insLote.p.bcod, '310');
   const insRet = pgLog.filter((q) => /INSERT INTO tab_boleto_envio_lote_retorno/.test(q.sql));
   assert.deepStrictEqual(insRet.map((q) => q.p.nn), ['00010008891', '00010008892']);   // NN da SE1
+  assert.deepStrictEqual(insRet.map((q) => q.p.venc), ['20270111', '20270101']);       // vencimento registrado = VENCREA
+  assert.strictEqual(sim.body.a_confirmar_lista[0].vencimento, '20270111');
 
   const borTeste = await chamar({ bordero: '001523', simular: false, confirmado_delmonte: true });
   assert.strictEqual(borTeste.code, 409);
