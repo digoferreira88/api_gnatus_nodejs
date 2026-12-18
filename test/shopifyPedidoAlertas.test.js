@@ -1,0 +1,65 @@
+// Alertas da fila de pedidos da Shopify (services/shopifyPedidoAlertas.js): horas úteis
+// em horário de Brasília (a VPS roda em UTC), seleção de travado/parado/cancelado uma vez
+// só, e um e-mail por rodada. Pg e envio falsos. Rodar:  npm test
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const A = require('../services/shopifyPedidoAlertas');
+
+test('horas úteis atravessam o fim de semana', () => {
+  assert.equal(A.horasUteis(new Date('2026-12-18T20:00:00Z'), new Date('2026-12-21T12:00:00Z')), 2);   // sex 17h → seg 9h (Brasília)
+});
+
+test('horas úteis no mesmo dia e fora do expediente', () => {
+  assert.equal(A.horasUteis(new Date('2026-12-17T12:00:00Z'), new Date('2026-12-17T16:00:00Z')), 4);   // qui 9h → 13h
+  assert.equal(A.horasUteis(new Date('2026-12-17T09:00:00Z'), new Date('2026-12-17T12:30:00Z')), 1.5); // qui 6h → 9h30
+  assert.equal(A.horasUteis(new Date('2026-12-19T13:00:00Z'), new Date('2026-12-20T20:00:00Z')), 0);   // sáb → dom
+  assert.equal(A.horasUteis(new Date('2026-12-17T16:00:00Z'), new Date('2026-12-17T12:00:00Z')), 0);   // fim antes do início
+});
+
+const agora = new Date('2026-12-17T20:00:00Z');                                                        // qui 17h
+const linhas = [
+  { loja: 'b2c', order_number: 1, status: 'enviado', pedido_erp: null, enviado_em: '2026-12-17T17:30:00Z', alertas: {} },
+  { loja: 'b2c', order_number: 2, status: 'aguardando_cadastro', motivo: 'cliente não cadastrado no Protheus', status_desde: '2026-12-17T12:00:00Z', alertas: {} },
+  { loja: 'b2b', order_number: 3, status: 'confirmado', pedido_erp: '098765', cancelado_loja_em: '2026-12-17T19:00:00Z', alertas: {} },
+  { loja: 'b2c', order_number: 4, status: 'bloqueado', status_desde: '2026-12-17T12:00:00Z', alertas: { parado: '2026-12-17T18:00:00Z' } },
+  { loja: 'b2c', order_number: 5, status: 'bloqueado', status_desde: '2026-12-17T18:00:00Z', alertas: {} },
+  { loja: 'b2c', order_number: 6, status: 'enviado', pedido_erp: null, enviado_em: '2026-12-17T19:00:00Z', alertas: '{}' }
+];
+
+test('seleciona travado, parado e cancelado uma vez só', () => {
+  const r = A.selecionar(linhas, agora);
+  assert.deepEqual(r.map((x) => [x.loja, x.numero, x.tipo]), [['b2c', 1, 'travado'], ['b2c', 2, 'parado'], ['b2b', 3, 'cancelado']]);
+  assert.equal(r[1].texto, 'B2C #2 — parado há 8,0 h úteis em aguardando_cadastro: cliente não cadastrado no Protheus');
+  assert.equal(r[2].texto, 'B2B #3 — cancelado na loja depois de ir ao ERP (pedido 098765): cancelar no Protheus');
+});
+
+function pgCom(rows) {
+  const chamadas = [];
+  return { chamadas, connectAndQuery: async (sql, params = {}) => { chamadas.push({ sql, params }); return /^\s*SELECT/.test(sql) ? rows : []; } };
+}
+
+test('sem destinatário não envia nem marca', async () => {
+  const Pg = pgCom(linhas);
+  const r = await A.enviarPendentes({ Pg }, { emails: '', agora, enviar: () => assert.fail('enviou') });
+  assert.equal(r.enviados, 0);
+  assert.equal(Pg.chamadas.filter((c) => /UPDATE/.test(c.sql)).length, 0);
+});
+
+test('com destinatários envia um e-mail e marca os avisados', async () => {
+  const Pg = pgCom(linhas);
+  const enviados = [];
+  const r = await A.enviarPendentes({ Pg }, { emails: 'a@exemplo.com, b@exemplo.com', agora, enviar: async (m) => { enviados.push(m); } });
+  assert.equal(r.enviados, 3);
+  assert.equal(enviados.length, 1);
+  assert.equal(enviados[0].to, 'a@exemplo.com, b@exemplo.com');
+  assert.equal(enviados[0].subject, '[Intranet] Pedidos da loja Shopify: 3 alerta(s)');
+  const marcas = Pg.chamadas.filter((c) => /UPDATE tab_shopify_pedido/.test(c.sql));
+  assert.deepEqual(marcas.map((c) => [c.params.loja, c.params.n, c.params.tipo]), [['b2c', 1, 'travado'], ['b2c', 2, 'parado'], ['b2b', 3, 'cancelado']]);
+  assert.match(marcas[0].sql, /WHERE loja = @loja AND order_number = @n/);
+});
+
+test('nada a avisar não envia', async () => {
+  const r = await A.enviarPendentes({ Pg: pgCom([linhas[4]]) }, { emails: 'a@exemplo.com', agora, enviar: () => assert.fail('enviou') });
+  assert.equal(r.enviados, 0);
+});
