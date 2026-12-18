@@ -655,8 +655,8 @@ def calcular(t, desde, agora):
                 'integral). Aqui estão os vendidos em %d com NCM de equipamento médico e odontológico: 9018, 9019, '
                 '9021, 9022, 8419 e 9402.' % ano,
                 ('A tabela de Classificação Tributária do Protheus já traz a 200030, venda de dispositivos médicos do '
-                 'Anexo IV, com redução de 60%% no IBS e na CBS. ' if tem_200030 else
-                 'A Classificação Tributária 200030 (dispositivos médicos do Anexo IV, redução de 60%%) ainda não '
+                 'Anexo IV, com redução de 60% no IBS e na CBS. ' if tem_200030 else
+                 'A Classificação Tributária 200030 (dispositivos médicos do Anexo IV, redução de 60%) ainda não '
                  'está carregada no Protheus. ') +
                 'A partir de %d, com a CBS inteira, item enquadrado que sai como 000001 paga a mais e o cliente perde '
                 'a redução.' % (ano + 1),

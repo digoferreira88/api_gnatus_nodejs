@@ -198,6 +198,18 @@ test('acento, espaço à direita e número do Protheus chegam certos ao cálculo
   assert.ok(l.linhas[0].c.includes('CADEIRA ODONTOLÓGICA É'));
 });
 
+// A carga.py original traz "60%%" na p1; corrigimos aqui. Se falhar depois de copiar uma versão nova, ver o LEIAME.
+test('nenhum texto da tela sai com "%%", com e sem a classificação 200030', comPython, async () => {
+  for (const [CKB, trecho] of [[[], 'ainda não está carregada'], [[{ CKB_CSTCCT: '200030' }], 'já traz a 200030']]) {
+    assert.equal((await VF.iniciarCarga(appFalso({ CKB }), {}).fim).ok, true);
+    const r = VF.lerRetrato();
+    const p1 = JSON.stringify(r.verificacoes.find((v) => v.id === 'p1'));
+    assert.ok(p1.includes(trecho), trecho);
+    assert.match(p1, /redução de 60%[ )]/);
+    assert.ok(!JSON.stringify(r).includes('%%'));
+  }
+});
+
 test('tabela opcional sem acesso não derruba a carga e não vira "em dia"', comPython, async () => {
   const s = await VF.iniciarCarga(appFalso({}, { erroEm: ['SX6', 'SX2', 'CT1', 'CT5'] }), {}).fim;
   assert.equal(s.ok, true, s.erro);
