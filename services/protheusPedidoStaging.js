@@ -42,9 +42,22 @@ const LIMITE_INT = 2147483647;
 // Por isso deslocamos para uma faixa que o portal nunca usou e nunca vai alcançar.
 // 500.000 + número do pedido: fica acima do máximo do portal, cabe folgado no int
 // (teto 2.147.483.647) e identifica a origem só de olhar.
-const OFFSET_SHOPIFY = 500000;
-const idStaging = (orderNumber) => OFFSET_SHOPIFY + Number(orderNumber || 0);
-const numeroDoPedido = (idStaging) => Number(idStaging || 0) - OFFSET_SHOPIFY;
+//
+// Loja B2C (17/12/2026): também numera a partir do #1001, então ganha faixa própria,
+// 700.000 + n. Medido em 17/12: a rotina ADVPL não usa marca d'água (processa pelo
+// Z6_NUM vazio), então faixas separadas são seguras. Cada faixa comporta 200.000
+// pedidos; número maior que isso invadiria a faixa da outra loja e é recusado.
+const OFFSET = { b2b: 500000, b2c: 700000 };
+const TETO_NUMERO = 200000;
+const OFFSET_SHOPIFY = OFFSET.b2b;
+const idStaging = (orderNumber, loja = 'b2b') => OFFSET[loja] + Number(orderNumber || 0);
+function numeroDoPedido(id) {
+  const n = Number(id || 0);
+  for (const [loja, base] of Object.entries(OFFSET)) {
+    if (n > base && n < base + TETO_NUMERO) return { loja, numero: n - base };
+  }
+  return null;
+}
 
 // ⚠️ Documento zerado NÃO é "ausente": a SA1 tem 8.699 clientes com CGC vazio, 10 com
 // '00000000000' e 1 com '00000000000000'. Um CNPJ de zeros casa com um cliente REAL
@@ -88,8 +101,11 @@ function validarItem(it, i) {
 function validar(pedido) {
   const erros = [];
   const id = num(pedido.orderNumber);
+  const loja = pedido.loja || 'b2b';
+  if (!OFFSET[loja]) erros.push(`loja desconhecida: ${loja}`);
   if (!Number.isInteger(id) || id <= 0) erros.push('orderNumber precisa ser inteiro positivo');
-  if (idStaging(id) > LIMITE_INT) erros.push(`orderNumber ${id} deslocado não cabe no Z6_IDPORTAL (int)`);
+  else if (id >= TETO_NUMERO) erros.push(`número do pedido ${id} fora da faixa da loja (máximo ${TETO_NUMERO - 1})`);
+  else if (OFFSET[loja] && idStaging(id, loja) > LIMITE_INT) erros.push(`orderNumber ${id} deslocado não cabe no Z6_IDPORTAL (int)`);
 
   const cnpj = soDig(pedido.cnpj);
   if (!cnpj) erros.push('CNPJ ausente — é por ele que o ERP resolve o cliente');
@@ -109,10 +125,10 @@ function validar(pedido) {
 }
 
 // Já existe alguma linha deste pedido na staging? (idempotência — nunca gravar 2x)
-async function jaEnviado(Protheus, orderNumber) {
+async function jaEnviado(Protheus, orderNumber, loja = 'b2b') {
   const r = await Protheus.connectAndQuery(
     `SELECT COUNT(*) n, MAX(RTRIM(ISNULL(Z6_NUM,''))) pedido
-       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber) });
+       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber, loja) });
   return { linhas: Number(r[0]?.n || 0), pedidoErp: trim(r[0]?.pedido) };
 }
 
@@ -121,7 +137,8 @@ async function enviar(Protheus, pedido) {
   const erros = validar(pedido);
   if (erros.length) throw new Error(`pedido ${pedido.orderNumber} inválido: ${erros.join('; ')}`);
 
-  const existente = await jaEnviado(Protheus, pedido.orderNumber);
+  const loja = pedido.loja || 'b2b';
+  const existente = await jaEnviado(Protheus, pedido.orderNumber, loja);
   if (existente.linhas > 0) {
     return { jaExistia: true, linhas: existente.linhas, pedidoErp: existente.pedidoErp };
   }
@@ -141,7 +158,7 @@ async function enviar(Protheus, pedido) {
         qtd: num(it.quantidade),
         preco: num(it.preco),
         cnpj,
-        id: idStaging(pedido.orderNumber),
+        id: idStaging(pedido.orderNumber, loja),
         cond: trim(pedido.condPag),
         forma: trim(pedido.formaPag),
         tabela: trim(pedido.tabelaPreco),
@@ -156,12 +173,12 @@ async function enviar(Protheus, pedido) {
 }
 
 // Lê o número que a rotina do Protheus devolveu. Vazio = ainda não processou.
-async function lerRetorno(Protheus, orderNumber) {
+async function lerRetorno(Protheus, orderNumber, loja = 'b2b') {
   const r = await Protheus.connectAndQuery(
     `SELECT COUNT(*) linhas,
             SUM(CASE WHEN RTRIM(ISNULL(Z6_NUM,'')) <> '' THEN 1 ELSE 0 END) com_numero,
             MAX(RTRIM(ISNULL(Z6_NUM,''))) pedido
-       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber) });
+       FROM ${TABELA} WHERE Z6_IDPORTAL = @id`, { id: idStaging(orderNumber, loja) });
   const linhas = Number(r[0]?.linhas || 0);
   const comNumero = Number(r[0]?.com_numero || 0);
   return {
@@ -181,7 +198,8 @@ async function resolverCliente(Protheus, cnpj) {
   if (!digitosValidos(d)) return { achou: false, motivo: `documento ${d} inválido — não resolvo cliente com ele` };
   const r = await Protheus.connectAndQuery(
     `SELECT TOP 5 RTRIM(A1_COD) cod, RTRIM(A1_LOJA) loja, RTRIM(A1_NOME) nome,
-            RTRIM(ISNULL(A1_MSBLQL,'')) bloqueado, RTRIM(ISNULL(A1_EST,'')) uf
+            RTRIM(ISNULL(A1_MSBLQL,'')) bloqueado, RTRIM(ISNULL(A1_EST,'')) uf,
+            RTRIM(ISNULL(A1_CEP,'')) cep
        FROM SA1010 WITH (NOLOCK)
       WHERE D_E_L_E_T_ <> '*' AND REPLACE(REPLACE(REPLACE(RTRIM(A1_CGC),'.',''),'/',''),'-','') = @cnpj
       ORDER BY A1_LOJA`, { cnpj: d });
@@ -193,9 +211,32 @@ async function resolverCliente(Protheus, cnpj) {
     loja: trim(c.loja),
     nome: trim(c.nome),
     uf: trim(c.uf),
+    cep: soDig(c.cep),
     bloqueado: trim(c.bloqueado) === '1',
     lojas: r.length
   };
 }
 
-module.exports = { enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, idStaging, numeroDoPedido, TABELA };
+// Os códigos existem na SB1 e estão liberados? A rotina ADVPL não avisa quando um item
+// não vira pedido (é o caso "parcial" da conciliação). SKU composto da B2C
+// ("005519-BOMBA") cai aqui como inexistente.
+async function conferirProdutos(Protheus, codigos) {
+  const unicos = [...new Set((codigos || []).map(trim).filter(Boolean))];
+  const achados = new Map();
+  for (let i = 0; i < unicos.length; i += 100) {
+    const lote = unicos.slice(i, i + 100);
+    const params = {};
+    lote.forEach((c, j) => { params[`c${j}`] = c; });
+    const r = await Protheus.connectAndQuery(
+      `SELECT RTRIM(B1_COD) cod, RTRIM(ISNULL(B1_MSBLQL,'')) bloq
+         FROM SB1010 WITH (NOLOCK)
+        WHERE D_E_L_E_T_ <> '*' AND B1_COD IN (${lote.map((_, j) => `@c${j}`).join(',')})`, params);
+    for (const l of r) achados.set(trim(l.cod), trim(l.bloq));
+  }
+  return {
+    faltando: unicos.filter((c) => !achados.has(c)),
+    bloqueados: unicos.filter((c) => achados.get(c) === '1')
+  };
+}
+
+module.exports = { conferirProdutos, OFFSET, TETO_NUMERO, OFFSET_SHOPIFY, enviar, lerRetorno, jaEnviado, resolverCliente, validar, digitosValidos, idStaging, numeroDoPedido, TABELA };
