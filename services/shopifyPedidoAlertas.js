@@ -6,6 +6,7 @@
 //   parcial   -> só parte dos itens virou pedido no Protheus (depois das mesmas 2 h)
 //   parado    -> bloqueado, aguardando_cadastro ou aprovado com erro no envio há 4 h
 //                úteis (seg–sex, 08h–18h)
+//   total     -> o pedido da B2C ficou com outro valor no Protheus
 //   cancelado -> cancelado ou reembolsado na loja DEPOIS de ir ao ERP: alguém cancela ou
 //                ajusta no Protheus
 // E o ciclo que falha várias rodadas seguidas (avisarFalha, chamado pelo ciclo).
@@ -63,6 +64,9 @@ function selecionar(linhas, agora = new Date()) {
     if (trim(l.erro).startsWith('PARCIAL:') && !ja.parcial) {
       fora.push({ loja, numero, tipo: 'parcial', texto: `${rotulo} — ${trim(l.erro)}` });
     }
+    if (trim(l.erro).startsWith('TOTAL:') && !ja.total) {
+      fora.push({ loja, numero, tipo: 'total', texto: `${rotulo} — ${trim(l.erro)}` });
+    }
     const naoEnvia = status === 'aprovado' && trim(l.erro);
     if ((status === 'bloqueado' || status === 'aguardando_cadastro' || naoEnvia) && l.status_desde && !ja.parado) {
       const uteis = horasUteis(l.status_desde, agora);
@@ -88,7 +92,7 @@ async function enviarPendentes({ Pg }, { emails = process.env.SHOPIFY_PEDIDOS_AL
       WHERE (status = 'enviado' AND pedido_erp IS NULL)
          OR status IN ('bloqueado', 'aguardando_cadastro')
          OR (status = 'aprovado' AND erro IS NOT NULL)
-         OR erro LIKE 'PARCIAL:%'
+         OR erro LIKE 'PARCIAL:%' OR erro LIKE 'TOTAL:%'
          OR cancelado_loja_em IS NOT NULL`, {});
   const alertas = selecionar(linhas, agora);
   if (!alertas.length) return { enviados: 0 };

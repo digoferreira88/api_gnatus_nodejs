@@ -2,7 +2,7 @@
 // fluxo de pedidos da loja agora. Perm 8006 / 0. O automático roda pelo agendador.
 //
 // Com a loja desligada no .env a rodada manual acontece, mas só em simulação: o
-// botão da tela nunca grava na SZ6010 de uma loja que ninguém ligou.
+// botão da tela nunca grava no Protheus por uma loja que ninguém ligou.
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([8006, 0]);
 const Ciclo = require('../../services/shopifyPedidoCiclo');

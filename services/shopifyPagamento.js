@@ -75,13 +75,16 @@ function resolver(gateway, valor) {
 // que ela já cobre: Pix à vista, cartão até 8x, boleto até 5x. Financiamento, boleto
 // acima de 5x, pagamento em partes e juros do cliente ficam sem de-para até o
 // Financeiro responder (Q2 do desenho): o pedido para com o motivo, não adivinhamos.
+//
+// Pix: 000 na B2B, como sempre foi. Na B2C, 001 (também à vista): a 000 dá 5% de desconto no
+// Protheus (E4_ZPDESC), e o preço que o cliente pagou já veio com o desconto da loja.
 const TABELA_APP = [
-  { tipo: 'pix', de: 1, ate: 1, forma: '2', cond: () => '000' },
+  { tipo: 'pix', de: 1, ate: 1, forma: '2', cond: (n, loja) => (loja === 'b2c' ? '001' : '000') },
   { tipo: 'cartao', de: 1, ate: 8, forma: '3', cond: (n) => String(399 + n) },
   { tipo: 'boleto', de: 1, ate: 5, forma: '4', cond: (n) => String(399 + n) }
 ];
 
-function resolverApp(pagamentoErp) {
+function resolverApp(pagamentoErp, loja = 'b2b') {
   const partes = (pagamentoErp && pagamentoErp.partes) || [];
   const exigeCredito = partes.some((p) => p.tipo === 'boleto' || p.tipo === 'financiamento' || p.origem !== 'site');
   if (partes.length !== 1) {
@@ -96,7 +99,7 @@ function resolverApp(pagamentoErp) {
   if (!linha) {
     return { ok: false, exigeCredito, motivo: `forma "${p.nome || p.tipo}" em ${n}x sem de-para no ERP (Q2, Financeiro)` };
   }
-  return { ok: true, cond: linha.cond(n), forma: linha.forma, parcelas: n, desconto: 0, exigeCredito };
+  return { ok: true, cond: linha.cond(n, loja), forma: linha.forma, parcelas: n, desconto: 0, exigeCredito };
 }
 
 module.exports = { resolver, resolverApp, ehBoleto, TABELA, TABELA_APP };

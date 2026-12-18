@@ -89,12 +89,22 @@ test('gateway manual sem _pagamento_erp → bloqueado', () =>
   same({ pagamentoErp: null, gateways: ['manual'] }, 'bloqueado', 'pedido do app sem pagamento estruturado (_pagamento_erp)'));
 test('gateway Manual com maiúscula também', () => same({ pagamentoErp: null, gateways: ['Manual'] }, 'bloqueado'));
 test('_pagamento_erp ilegível → bloqueado', () => same({ pagamentoErp: { erro: '_pagamento_erp ilegível' } }, 'bloqueado', '_pagamento_erp ilegível'));
-test('cliente faltando na B2C → aguardando_cadastro', () =>
-  same({ clienteFaltando: true }, 'aguardando_cadastro', 'cliente não cadastrado no Protheus'));
+test('cliente novo da B2C com os dados completos segue o pagamento: o Protheus cadastra junto com o pedido', () => {
+  same({ clienteFaltando: true, cadastroFaltando: [] }, 'aprovado', 'pagamento confirmado');
+  same({ clienteFaltando: true, cadastroFaltando: [], pagamentoErp: pixManual }, 'aguardando_credito');
+  same({ clienteFaltando: true, cadastroFaltando: [], situacao: 'PENDING' }, 'recebido');
+});
+test('cliente novo da B2C sem algum dado → aguardando_cadastro, dizendo o que falta', () =>
+  same({ clienteFaltando: true, cadastroFaltando: ['bairro', 'genero', 'data_nascimento'] }, 'aguardando_cadastro',
+    'cliente novo, falta para o cadastro: bairro, gênero, data de nascimento'));
 test('cliente faltando na B2B → bloqueado', () =>
   same({ loja: 'b2b', clienteFaltando: true }, 'bloqueado', 'cliente não cadastrado no Protheus'));
 test('cliente faltando + impedimento → bloqueado com os dois motivos', () =>
-  same({ clienteFaltando: true, impedimentos: ['SKU composto'] }, 'bloqueado', 'SKU composto | cliente não cadastrado no Protheus'));
+{
+  same({ loja: 'b2b', clienteFaltando: true, impedimentos: ['SKU composto'] }, 'bloqueado', 'SKU composto | cliente não cadastrado no Protheus');
+  same({ clienteFaltando: true, cadastroFaltando: ['bairro'], impedimentos: ['SKU composto'] }, 'bloqueado', 'SKU composto | cliente novo, falta para o cadastro: bairro');
+  same({ clienteFaltando: true, cadastroFaltando: [], impedimentos: ['SKU composto'] }, 'bloqueado', 'SKU composto');
+});
 test('pix manual pago → aguardando_credito', () =>
   same({ pagamentoErp: pixManual }, 'aguardando_credito', 'pagamento manual: conferir o recebimento'));
 test('boleto → aguardando_credito', () =>
@@ -120,7 +130,7 @@ test('pix do site reembolsado, estornado ou pago em parte → bloqueado com a si
 test('reembolsado não vai para a análise de crédito nem para o cadastro', () => {
   same({ pagamentoErp: boleto6x, situacao: 'REFUNDED' }, 'bloqueado', 'reembolsado na loja (REFUNDED)');
   same({ pagamentoErp: pixManual, situacao: 'PARTIALLY_REFUNDED' }, 'bloqueado');
-  same({ situacao: 'REFUNDED', clienteFaltando: true }, 'bloqueado');
+  same({ situacao: 'REFUNDED', clienteFaltando: true, cadastroFaltando: ['bairro'] }, 'bloqueado');
 });
 test('boleto pago em parte segue na análise de crédito', () =>
   same({ pagamentoErp: boleto6x, situacao: 'PARTIALLY_PAID' }, 'aguardando_credito'));
@@ -178,7 +188,7 @@ test('CEP compara só dígitos e ignora vazio', () => {
 // ---------------------------------------------------------------- cadastro
 test('cadastro de pessoa física com celular', () => {
   const p = { customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com', phone: '+5516999998888',
-    cro: { value: '12345' }, croUf: { value: 'SP' },
+    cro: { value: '12345' }, croUf: { value: 'SP' }, genero: { value: 'F' }, nascimento: { value: '1990-05-17' }, bairro: { value: 'Centro' },
     defaultAddress: { address1: 'Rua X, 282', address2: 'Sala 2', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' } } };
   const r = R.montarCadastro(p, '52998224725');
   assert.deepEqual(
@@ -188,14 +198,30 @@ test('cadastro de pessoa física com celular', () => {
   assert.equal(r.cliente.municipio, 'Barretos');
   assert.equal(r.cliente.email, 'ana@exemplo.com');
   assert.equal(r.cliente.cro_uf, 'SP');
-  assert.deepEqual(r.faltando, ['bairro']);
+  assert.deepEqual([r.cliente.genero, r.cliente.data_nascimento, r.cliente.bairro], ['F', '1990-05-17', 'Centro']);
+  assert.deepEqual(r.faltando, []);
+});
+
+test('cadastro: o que falta é dito campo a campo, sem valor inventado', () => {
+  const faltando = (over) => {
+    const customer = { firstName: 'Ana', email: 'ana@exemplo.com', phone: '+5516999998888', genero: { value: 'F' }, nascimento: { value: '1990-05-17' }, bairro: { value: 'Centro' },
+      defaultAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' }, ...over };
+    return R.montarCadastro({ customer }, '52998224725').faltando;
+  };
+  assert.deepEqual(faltando({}), []);
+  assert.deepEqual(faltando({ genero: null, nascimento: null, bairro: null }), ['bairro', 'genero', 'data_nascimento']);
+  assert.deepEqual(faltando({ genero: { value: 'outro' } }), ['genero']);
+  assert.deepEqual(faltando({ genero: { value: 'Feminino' } }), []);
+  for (const value of ['17/05/1990', '2090-01-01', '1990-02-31', '1850-01-01']) assert.deepEqual(faltando({ nascimento: { value } }), ['data_nascimento'], value);
+  assert.deepEqual(faltando({ email: '', phone: null }), ['email', 'telefone']);
+  assert.deepEqual(faltando({ defaultAddress: null }), ['cep', 'endereco', 'municipio', 'uf']);
 });
 
 test('cadastro de empresa com telefone fixo e dados do local', () => {
   const p = {
     customer: { displayName: 'Comprador', email: 'compras@exemplo.com' },
     purchasingEntity: {
-      company: { name: 'Clínica Exemplo Ltda', nomeFantasia: { value: 'Clínica Exemplo' } },
+      company: { name: 'Clínica Exemplo Ltda', nomeFantasia: { value: 'Clínica Exemplo' }, abertura: { value: '2015-03-02' } },
       location: { taxRegistrationId: '11222333000181', ie: { value: '123456789' }, suframa: { value: '' }, bairro: { value: 'Centro' },
         billingAddress: { address1: 'Av. Y, 10', address2: '', city: 'São Paulo', zoneCode: 'SP', zip: '01310-100', phone: '+551133334444' } }
     }
@@ -204,5 +230,6 @@ test('cadastro de empresa com telefone fixo e dados do local', () => {
   assert.deepEqual(
     [r.cliente.pessoa, r.cliente.nome, r.cliente.nome_reduzido, r.cliente.ie, r.cliente.bairro, r.cliente.ddd, r.cliente.telefone, r.cliente.cep, r.cliente.uf, r.cliente.email],
     ['J', 'Clínica Exemplo Ltda', 'Clínica Exemplo', '123456789', 'Centro', '11', '33334444', '01310100', 'SP', 'compras@exemplo.com']);
+  assert.deepEqual([r.cliente.genero, r.cliente.data_nascimento], ['E', '2015-03-02']);
   assert.deepEqual(r.faltando, []);
 });

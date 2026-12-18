@@ -5,13 +5,13 @@
 //
 //   loja -> registrar() -> ignorado (sem-integracao, cancelado, antes do corte)
 //                       -> bloqueado (impedimento de dado; motivo na tela)
-//                       -> aguardando_cadastro (B2C, cliente fora da SA1)
-//                              cadastrarPendentes() -> REST do Diego ou cadastro à mão;
-//                              reavaliarPendentes() vê o cliente na SA1 e o pedido anda
+//                       -> aguardando_cadastro (B2C, cliente novo sem algum dado)
+//                              reavaliarPendentes() relê a loja e a SA1 a cada ciclo
 //                       -> aguardando_credito -> decidir() (perm 8006) -> aprovado
 //                       -> recebido (pix/cartão do site não pago) -> reavaliar -> aprovado
-//   aprovado -> enviarAprovados() -> SZ6010 -> enviado -> conciliar() <- Z6_NUM -> confirmado
-//                                                         + tag erp-<número> na loja
+//   aprovado -> enviarAprovados()
+//      B2B: SZ6010 -> enviado -> conciliar() <- Z6_NUM -> confirmado
+//      B2C: PedidoVenda/incluir -> confirmado na mesma chamada + tag erp-<número> na loja
 //
 // REGRAS (usuário, 01/10 e 17/12/2026):
 //   BOLETO / FINANCIAMENTO -> sempre pela perm 8006. Boleto não é pagamento, é promessa.
@@ -23,7 +23,7 @@
 
 const Pedidos = require('./shopifyPedidos');
 const Staging = require('./protheusPedidoStaging');
-const ClienteRest = require('./protheusClienteRest');
+const PedidoVenda = require('./shopifyPedidoVenda');
 const Regras = require('./shopifyPedidoRegras');
 const Api = require('./shopifyApi');
 
@@ -32,7 +32,6 @@ const reais = (v) => `R$ ${Number(v || 0).toFixed(2)}`;
 const lerJson = (v) => (typeof v === 'string' ? JSON.parse(v) : (v || null));
 const HORAS_ATE_TRAVADO = 2;
 const REAVALIAVEIS = ['recebido', 'bloqueado', 'aguardando_cadastro'];
-const MAX_TENTATIVAS_CADASTRO = 3;
 // Tag erp-<número> que falhou é tentada de novo só por alguns dias (escopo faltando no
 // app da loja não pode virar uma chamada a cada ciclo para sempre).
 const DIAS_RETENTAR_TAG = 3;
@@ -113,10 +112,12 @@ async function devolver(Pg, loja, n, novo, motivo, origem) {
   await logar(Pg, loja, n, origem, novo, `não enviado: ${motivo}`);
 }
 
-const descrever = (p, loja, n) =>
-  `Z6_IDPORTAL ${Staging.idStaging(n, loja)} · doc ${p.cnpj} · cliente ${p.clienteErp} · ` +
-  `cond ${p.condPag}/forma ${p.formaPag} · tabela "${p.tabelaPreco}" · frete ${p.frete} · ` +
-  p.itens.map((i) => `${i.produto} x${i.quantidade} @ ${i.preco}`).join(', ');
+function descrever(p, loja, n) {
+  const itens = p.itens.map((i) => `${i.produto} x${i.quantidade} @ ${i.preco}${i.tes ? ` TES ${i.tes}` : ''}`).join(', ');
+  const id = loja === 'b2c' ? `id ${PedidoVenda.idExterno(n)}` : `Z6_IDPORTAL ${Staging.idStaging(n, loja)}`;
+  return `${id} · doc ${p.cnpj} · cliente ${p.clienteErp || 'novo'} · cond ${p.condPag}/forma ${p.formaPag} · ` +
+    `${loja === 'b2c' ? '' : `tabela "${p.tabelaPreco}" · `}frete ${p.frete} · ${itens}`;
+}
 
 const completoOuBusca = async (loja, pedido) =>
   (pedido && pedido.lineItems ? pedido : Pedidos.buscarPorNumero(loja, Number(pedido.number)));
@@ -224,58 +225,6 @@ async function reavaliarPendentes({ Pg, Protheus }, loja, { corte = null, origem
 }
 
 // ---------------------------------------------------------------------------
-// 1c) CADASTRAR — cliente novo da B2C pelo REST do Diego (MATA030).
-//
-// Nunca muda o status: o pedido só anda quando a SA1 mostra o cliente, na próxima
-// reavaliação. A resposta do REST não basta (pode criar com outro documento, ou a
-// rotina pode cair depois de responder). Cada pedido tem MAX_TENTATIVAS_CADASTRO
-// tentativas automáticas; o botão da tela zera o contador. Só conta a tentativa que o
-// Protheus respondeu de verdade: fora do ar não conta, e simulada também não (a simulada
-// acontece uma vez por pedido).
-async function cadastrarPendentes({ Pg }, loja, { simular = true, origem = 'CRON', limite = 10, numero = null } = {}) {
-  const resumo = { tentados: 0, ok: 0, rejeitados: 0, indisponivel: 0, detalhes: [] };
-  if (loja !== 'b2c') return resumo;
-
-  const linhas = numero != null
-    ? await Pg.connectAndQuery(
-      `SELECT order_number, cadastro, cadastro_erro FROM tab_shopify_pedido
-        WHERE loja = @loja AND order_number = @n AND status = 'aguardando_cadastro' AND cadastro IS NOT NULL`,
-      { loja, n: Number(numero) })
-    : await Pg.connectAndQuery(
-      `SELECT order_number, cadastro, cadastro_erro FROM tab_shopify_pedido
-        WHERE loja = @loja AND status = 'aguardando_cadastro' AND cadastro IS NOT NULL
-          AND cadastro_tentativas < @max ${simular ? 'AND cadastro_simulado_em IS NULL' : ''}
-        ORDER BY recebido_em LIMIT @lim`,
-      { loja, max: MAX_TENTATIVAS_CADASTRO, lim: limite });
-
-  for (const l of linhas) {
-    const n = Number(l.order_number);
-    resumo.tentados++;
-    const r = ClienteRest.interpretar(
-      await ClienteRest.incluirCliente(ClienteRest.payload(lerJson(l.cadastro), { simular })), { simular });
-    const erro = r.resultado === 'OK' ? null : r.mensagem;
-    const respondeu = r.resultado !== 'INDISPONIVEL';
-    const marca = !respondeu ? '' : (simular ? 'cadastro_simulado_em = NOW(),' : 'cadastro_tentativas = cadastro_tentativas + 1,');
-    await Pg.connectAndQuery(
-      `UPDATE tab_shopify_pedido
-          SET ${marca} cadastro_erro = @erro, atualizado_em = NOW()
-        WHERE loja = @loja AND order_number = @n`, { erro, loja, n });
-    if (r.resultado === 'OK') {
-      resumo.ok++;
-      await logar(Pg, loja, n, origem, simular ? 'cadastro_simulado' : 'cadastro', simular
-        ? `simulado: o Protheus aceitou os dados (${r.mensagem}); nada foi criado`
-        : `cliente ${r.codigo}/${r.loja} (${r.mensagem}); o pedido segue quando a SA1 mostrar o cliente`);
-    } else {
-      if (r.resultado === 'REJEITADO') resumo.rejeitados++; else resumo.indisponivel++;
-      if (erro !== trim(l.cadastro_erro)) await logar(Pg, loja, n, origem, 'cadastro_erro', `${r.resultado}: ${r.mensagem}`);
-    }
-    resumo.detalhes.push({ numero: n, ...r });
-    if (!respondeu) break;                                // fora do ar para este, fora do ar para os outros
-  }
-  return resumo;
-}
-
-// ---------------------------------------------------------------------------
 // 2) DECIDIR — aprovação/reprovação (permissão 8006)
 //
 // Guarda o score do crédito no instante da decisão: o número muda com o tempo e,
@@ -337,25 +286,119 @@ async function decidir({ Pg, Protheus }, loja, orderNumber, { aprovado, usuario,
 }
 
 // ---------------------------------------------------------------------------
-// 3) ENVIAR — o que está aprovado vai para a staging do Protheus.
+// 3) ENVIAR — o que está aprovado vai para o Protheus.
 //
 // O pedido é relido na loja antes de gravar, porque o que foi aprovado pode ter mudado:
 //   - impedimento de dado (produto bloqueado, loja fora do ar): fica aprovado, com o erro;
 //   - aprovado pelo pagamento: só vai se o pagamento continuar confirmado;
 //   - aprovado pelo Financeiro: só vai se for o mesmo pedido (foto); se mudou, volta à análise.
 //
-// Em SIMULAÇÃO: valida, registra no log o que seria gravado e marca simulado_em, uma
-// vez por pedido. O status fica "aprovado" e nada vai à SZ6010.
-async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = 'CRON', simular = true, corte = null } = {}) {
-  const fila = await Pg.connectAndQuery(
-    `SELECT order_number, erro, aprovado_foto FROM tab_shopify_pedido
+// Em SIMULAÇÃO: valida, registra no log o que seria gravado e marca simulado_em, uma vez por
+// pedido. O status fica "aprovado" e nada é gravado no Protheus. Com `simularErp` (B2C) o
+// Protheus também confere o pedido, com simular = true.
+
+// B2C: o que fazer com a tentativa anterior (envio_em, envio_resultado).
+//   enviando / incerto -> ninguém sabe se o pedido nasceu. Nada por 15 minutos, nem pelo botão
+//                         (o Protheus pode estar gravando); depois, primeiro se procura lá.
+//   recusado           -> alguém precisa corrigir: o ciclo tenta de hora em hora, o botão já.
+//   sem_licenca / sem_servico -> o ciclo seguinte tenta.
+const MINUTOS_INCERTO = 15;
+const MINUTOS_RECUSADO = 60;
+function emEspera(linha, manual) {
+  if (!linha.envio_em) return false;
+  const minutos = (Date.now() - new Date(linha.envio_em).getTime()) / 60000;
+  const resultado = trim(linha.envio_resultado);
+  if (['enviando', 'incerto'].includes(resultado)) return minutos < MINUTOS_INCERTO;
+  return resultado === 'recusado' && !manual && minutos < MINUTOS_RECUSADO;
+}
+
+// O pedido existe no Protheus. `esperado` = soma dos itens na loja; null = não conferida.
+async function confirmarB2C(Pg, loja, linha, r, { esperado = null, origem }) {
+  const n = Number(linha.order_number);
+  const diverge = esperado != null && r.total != null && Math.abs(r.total - esperado) > 0.05;
+  const erro = diverge
+    ? `TOTAL: o pedido ${r.pedido} ficou com ${reais(r.total)} em itens no Protheus e o cliente pagou ${reais(esperado)}: conferir`
+    : null;
+  // O cadastro sai da fila: os dados pessoais agora estão na SA1. O status por último: se o
+  // Postgres cair no meio, a próxima rodada acha o pedido no Protheus e termina.
+  await Pg.connectAndQuery(
+    `UPDATE tab_shopify_pedido
+        SET pedido_erp = @p, cliente_erp = @cli, envio_resultado = @res, erro = @e, cadastro = NULL,
+            enviado_em = NOW(), confirmado_em = NOW(), atualizado_em = NOW()
+      WHERE loja = @loja AND order_number = @n`,
+    { p: r.pedido, cli: trim(r.cliente?.codigo) || trim(linha.cliente_erp), res: r.resultado, e: erro, loja, n });
+  await mudarStatus(Pg, loja, n, 'confirmado', `pedido ${r.pedido} no Protheus`);
+  await logar(Pg, loja, n, origem, 'confirmado', `pedido ${r.pedido} no Protheus` +
+    (r.resultado === 'ja_existia' ? ' (já existia)' : '') +
+    (r.cliente?.criado ? ` · cliente ${r.cliente.codigo}/${r.cliente.loja} cadastrado` : '') +
+    (erro ? ` · ${erro}` : ''));
+  await gravarTag(Pg, loja, n, linha.shopify_id, r.pedido, origem);
+}
+
+const falhaDoErp = (r, prefixo = '') =>
+  Object.assign(new Error(prefixo + (r.mensagem || `o Protheus respondeu "${r.resultado}"`)), { semServico: r.semServico });
+
+// Devolve false quando outra rodada já está mandando este pedido.
+async function enviarB2C({ Pg, Protheus }, loja, linha, m, origem) {
+  const n = Number(linha.order_number);
+  const marcou = await Pg.connectAndQuery(
+    `UPDATE tab_shopify_pedido SET envio_resultado = 'enviando', envio_em = NOW(), atualizado_em = NOW()
+      WHERE loja = @loja AND order_number = @n AND status = 'aprovado'
+        AND (envio_em IS NULL OR envio_resultado NOT IN ('enviando', 'incerto')
+             OR envio_em < NOW() - INTERVAL '${MINUTOS_INCERTO} minutes')
+      RETURNING order_number`, { loja, n });
+  if (!marcou.length) return false;
+
+  const r = await PedidoVenda.enviar({ Protheus }, m.payload, {});
+  if (!['criado', 'ja_existia'].includes(r.resultado)) {
+    await Pg.connectAndQuery(
+      `UPDATE tab_shopify_pedido SET envio_resultado = @res, envio_em = NOW(), atualizado_em = NOW()
+        WHERE loja = @loja AND order_number = @n`,
+      { res: r.resultado === 'recusado' && r.semServico ? 'sem_servico' : r.resultado, loja, n });
+    throw falhaDoErp(r);
+  }
+  await logar(Pg, loja, n, origem, 'enviado', `PedidoVenda/incluir: ${descrever(m.payload, loja, n)}`);
+  const esperado = m.payload.itens.reduce((s, i) => s + i.preco * i.quantidade, 0);
+  await confirmarB2C(Pg, loja, { ...linha, cliente_erp: m.payload.clienteErp }, r, { esperado, origem });
+  return true;
+}
+
+async function enviarB2B({ Pg, Protheus }, loja, n, m, origem) {
+  const r = await Staging.enviar(Protheus, m.payload);
+  // O status por último: se o Postgres cair no meio, o pedido continua aprovado e a
+  // próxima rodada acha as linhas na staging, sem gravar de novo.
+  await Pg.connectAndQuery(
+    `UPDATE tab_shopify_pedido SET enviado_em = NOW(), linhas_enviadas = @linhas, erro = NULL, atualizado_em = NOW()
+      WHERE loja = @loja AND order_number = @n`, { linhas: r.linhas, loja, n });
+  await mudarStatus(Pg, loja, n, 'enviado', 'na staging, aguardando o número do Protheus');
+  await logar(Pg, loja, n, origem, 'enviado',
+    `${r.linhas} linha(s) na SZ6010${r.jaExistia ? ' (já existiam)' : ''}: ${descrever(m.payload, loja, n)}`);
+}
+
+async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = 'CRON', simular = true, simularErp = false, manual = false, corte = null } = {}) {
+  const b2c = loja === 'b2c';
+  const aprovados = await Pg.connectAndQuery(
+    `SELECT order_number, shopify_id, cnpj, cliente_erp, erro, aprovado_foto, envio_em, envio_resultado
+       FROM tab_shopify_pedido
       WHERE loja = @loja AND status = 'aprovado' ${simular ? 'AND simulado_em IS NULL' : ''}
-      ORDER BY atualizado_em LIMIT @lim`, { loja, lim: limite });
+      ORDER BY atualizado_em LIMIT 500`, { loja });
+  const fila = aprovados.filter((l) => simular || !emEspera(l, manual)).slice(0, limite);
 
   const resumo = { enviados: 0, simulados: 0, ignorados: 0, devolvidos: 0, erros: 0, detalhes: [] };
   for (const linha of fila) {
     const n = Number(linha.order_number);
     try {
+      // Antes de reler a loja: se a tentativa anterior criou o pedido, ele vale mesmo que o da
+      // loja tenha mudado ou sido cancelado (aí o alerta de cancelado avisa).
+      if (b2c && !simular && linha.envio_em) {
+        const pedido = await PedidoVenda.procurar({ Protheus }, n, linha.cnpj);
+        if (pedido) {
+          await confirmarB2C(Pg, loja, linha, { pedido, resultado: 'ja_existia', total: null }, { origem });
+          resumo.enviados++;
+          continue;
+        }
+      }
+
       const pedido = await Pedidos.buscarPorNumero(loja, n);
       if (!pedido) throw new Error(NAO_ENCONTRADO);
       const m = await Pedidos.montar({ Protheus }, pedido, { loja, corte });
@@ -377,23 +420,19 @@ async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = '
       }
 
       if (simular) {
+        const noErp = b2c && simularErp ? await PedidoVenda.enviar({ Protheus }, m.payload, { simular: true }) : null;
+        if (noErp && !['criado', 'ja_existia'].includes(noErp.resultado)) throw falhaDoErp(noErp, 'simulação: ');
         await Pg.connectAndQuery(
           `UPDATE tab_shopify_pedido SET simulado_em = NOW(), erro = NULL, atualizado_em = NOW()
             WHERE loja = @loja AND order_number = @n`, { loja, n });
-        await logar(Pg, loja, n, origem, 'simulado', `SIMULAÇÃO, nada gravado: ${descrever(m.payload, loja, n)}`);
+        await logar(Pg, loja, n, origem, 'simulado',
+          `SIMULAÇÃO, nada gravado${noErp ? ' (o Protheus aceitou)' : ''}: ${descrever(m.payload, loja, n)}`);
         resumo.simulados++;
         continue;
       }
 
-      const r = await Staging.enviar(Protheus, m.payload);
-      // O status por último: se o Postgres cair no meio, o pedido continua aprovado e a
-      // próxima rodada acha as linhas na staging, sem gravar de novo.
-      await Pg.connectAndQuery(
-        `UPDATE tab_shopify_pedido SET enviado_em = NOW(), linhas_enviadas = @linhas, erro = NULL, atualizado_em = NOW()
-          WHERE loja = @loja AND order_number = @n`, { linhas: r.linhas, loja, n });
-      await mudarStatus(Pg, loja, n, 'enviado', 'na staging, aguardando o número do Protheus');
-      await logar(Pg, loja, n, origem, 'enviado',
-        `${r.linhas} linha(s) na SZ6010${r.jaExistia ? ' (já existiam)' : ''}: ${descrever(m.payload, loja, n)}`);
+      if (!b2c) await enviarB2B({ Pg, Protheus }, loja, n, m, origem);
+      else if (!await enviarB2C({ Pg, Protheus }, loja, linha, m, origem)) continue;
       resumo.enviados++;
     } catch (e) {
       await Pg.connectAndQuery(
@@ -402,13 +441,15 @@ async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = '
       if (e.message.slice(0, 1000) !== trim(linha.erro)) await logar(Pg, loja, n, origem, 'erro', e.message);
       resumo.erros++;
       resumo.detalhes.push(`${n}: ${e.message}`);
+      if (e.semServico) break;                            // fora do ar para este, fora do ar para os outros
     }
   }
   return resumo;
 }
 
 // ---------------------------------------------------------------------------
-// 4) CONCILIAR — lê o Z6_NUM que a rotina do ERP devolveu
+// 4) CONCILIAR — B2B: lê o Z6_NUM que a rotina do ERP devolveu. B2C: já confirmou no envio;
+// aqui só se tenta de novo a tag que falhou.
 //
 // É aqui que a falha silenciosa da rotina é pega. No portal, 14 pedidos entraram
 // PELA METADE (160 itens perdidos) contra 4 totalmente perdidos.
@@ -447,7 +488,6 @@ async function conciliarPedido({ Pg, Protheus }, loja, linha, origem, resumo) {
     await mudarStatus(Pg, loja, n, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
     await logar(Pg, loja, n, origem, 'confirmado', `pedido ${r.pedidoErp} no Protheus`);
     resumo.confirmados++;
-    if (await gravarTag(Pg, loja, n, linha.shopify_id, r.pedidoErp, origem)) resumo.tags++;
     return;
   }
 
@@ -475,8 +515,8 @@ async function conciliarPedido({ Pg, Protheus }, loja, linha, origem, resumo) {
 
 // Relê todos os enviados, inclusive o que entrou pela metade: o resto pode aparecer depois.
 async function conciliar({ Pg, Protheus }, loja, { origem = 'CRON' } = {}) {
-  const enviados = await Pg.connectAndQuery(
-    `SELECT order_number, shopify_id, enviado_em, erro, linhas_enviadas FROM tab_shopify_pedido
+  const enviados = loja === 'b2c' ? [] : await Pg.connectAndQuery(
+    `SELECT order_number, enviado_em, erro, linhas_enviadas FROM tab_shopify_pedido
       WHERE loja = @loja AND status = 'enviado'`, { loja });
 
   const resumo = { confirmados: 0, parciais: 0, travados: 0, aguardando: 0, tags: 0, erros: 0, detalhes: [] };
@@ -528,6 +568,6 @@ async function panorama({ Pg }, loja = null) {
 }
 
 module.exports = {
-  registrar, reavaliarPendentes, cadastrarPendentes, decidir, enviarAprovados, conciliar,
-  marcarErpNaLoja, panorama, HORAS_ATE_TRAVADO, REAVALIAVEIS, MAX_TENTATIVAS_CADASTRO
+  registrar, reavaliarPendentes, decidir, enviarAprovados, conciliar,
+  marcarErpNaLoja, panorama, HORAS_ATE_TRAVADO, REAVALIAVEIS
 };

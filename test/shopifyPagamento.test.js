@@ -29,6 +29,13 @@ test('cartão 8x é o teto', () => {
 test('boleto 5x', () =>
   assert.deepEqual(pick(P.resolverApp(erp([{ tipo: 'boleto', origem: 'manual', parcelas: 5 }]))), { ok: true, cond: '404', forma: '4', exigeCredito: true }));
 
+// Na B2C o preço já vem com o desconto do Pix, e a 000 daria outros 5% no Protheus.
+test('Pix da B2C usa a condição 001 (à vista sem desconto); o resto é igual nas duas lojas', () => {
+  assert.equal(P.resolverApp(erp([{ tipo: 'pix' }]), 'b2c').cond, '001');
+  assert.equal(P.resolverApp(erp([{ tipo: 'pix' }]), 'b2b').cond, '000');
+  assert.equal(P.resolverApp(erp([{ tipo: 'cartao', parcelas: 3 }]), 'b2c').cond, '402');
+});
+
 test('boleto 6x não tem de-para', () =>
   assert.equal(P.resolverApp(erp([{ tipo: 'boleto', origem: 'manual', parcelas: 6, nome: 'Boleto a vencer' }])).motivo,
     'forma "Boleto a vencer" em 6x sem de-para no ERP (Q2, Financeiro)'));

@@ -1,6 +1,7 @@
-// Do pedido aprovado até o número do Protheus, com o montar() e a staging de verdade
+// Loja B2B: do pedido aprovado até o número do Protheus, com o montar() e a staging de verdade
 // (services/shopifyPedidos.js e protheusPedidoStaging.js) sobre bancos em memória: só a
-// leitura da loja é dublada. Cobre o que pode dar errado entre a aprovação e o envio.
+// leitura da loja é dublada. Cobre o que pode dar errado entre a aprovação e o envio. O envio
+// da B2C está em shopifyPedidoEnvioB2c.test.js.
 // Rodar:  npm test
 
 const test = require('node:test');
@@ -10,7 +11,7 @@ const Pedidos = require('../services/shopifyPedidos');
 const Api = require('../services/shopifyApi');
 const { stagingComMemoria, filaComMemoria, pedidoDaLoja, CLIENTE } = require('./apoio/lojaFalsa');
 
-const LOJA = 'b2c';
+const LOJA = 'b2b';
 const opc = { corte: 1001, simular: false };
 const tres = [['008273', 1, 100], ['005519', 2, 50], ['008420', 3, 10]];
 const horasAtras = (h) => new Date(Date.now() - h * 3600000);
@@ -47,7 +48,7 @@ test('o log do envio guarda o que foi gravado', async (t) => {
   await Fluxo.enviarAprovados(c.s, LOJA, opc);
   const log = c.Pg.logs.find((l) => l.acao === 'enviado').detalhe;
   assert.match(log, /3 linha\(s\) na SZ6010/);
-  assert.match(log, /Z6_IDPORTAL 701050 · doc 52998224725 · cliente 012345 · cond 000\/forma 2/);
+  assert.match(log, /Z6_IDPORTAL 501050 · doc 52998224725 · cliente 012345 · cond 000\/forma 2/);
   assert.match(log, /008273 x1 @ 100, 005519 x2 @ 50, 008420 x3 @ 10/);
 });
 
@@ -63,7 +64,7 @@ test('linha que sumiu da staging não deixa confirmar, mesmo com as outras numer
 });
 
 test('staging com outra quantidade de linhas: o pedido fica aprovado, com o erro à vista', async (t) => {
-  const c = cena(t, pedidoDaLoja({ itens: tres }), { status: 'aprovado' }, { linhas: [{ id: 701050, produto: '008273', num: '' }] });
+  const c = cena(t, pedidoDaLoja({ itens: tres }), { status: 'aprovado' }, { linhas: [{ id: 501050, produto: '008273', num: '' }] });
   const r = await Fluxo.enviarAprovados(c.s, LOJA, opc);
   assert.deepEqual([r.enviados, r.erros, c.linha().status], [0, 1, 'aprovado']);
   assert.match(c.linha().erro, /a staging tem 1 linha\(s\) do pedido 1050 e o pedido tem 3/);
@@ -95,9 +96,9 @@ test('erro na conferência de um pedido não impede a dos outros', async (t) => 
   const Pg = filaComMemoria([
     { loja: LOJA, order_number: 1049, status: 'enviado', enviado_em: new Date(), linhas_enviadas: 1 },
     { loja: LOJA, order_number: 1050, status: 'enviado', enviado_em: new Date(), linhas_enviadas: 1, shopify_id: 'x' }]);
-  c.Protheus.tab.push({ id: 701050, num: '098765' });
+  c.Protheus.tab.push({ id: 501050, num: '098765' });
   const original = c.Protheus.connectAndQuery;
-  c.Protheus.connectAndQuery = async (sql, p) => { if (p.id === 701049) throw new Error('rede'); return original(sql, p); };
+  c.Protheus.connectAndQuery = async (sql, p) => { if (p.id === 501049) throw new Error('rede'); return original(sql, p); };
   const r = await Fluxo.conciliar({ Pg, Protheus: c.Protheus }, LOJA, {});
   assert.deepEqual([r.confirmados, r.erros], [1, 1]);
   assert.deepEqual(r.detalhes, ['1049: rede']);

@@ -83,6 +83,13 @@ test('pedido que entrou pela metade no Protheus avisa na hora, uma vez', () => {
   assert.match(r[0].texto, /^B2C #10 — PARCIAL: 1 de 3 itens/);
 });
 
+// O pedido já está confirmado: sem o aviso, ninguém abriria a linha para ver.
+test('total diferente no Protheus avisa uma vez', () => {
+  const p = { loja: 'b2c', order_number: 12, status: 'confirmado', pedido_erp: '098765', erro: 'TOTAL: o pedido 098765 ficou com R$ 95.00', alertas: {} };
+  const r = A.selecionar([p, { ...p, order_number: 13, alertas: { total: 'x' } }], agora);
+  assert.deepEqual(r.map((x) => [x.numero, x.tipo, x.texto]), [[12, 'total', 'B2C #12 — TOTAL: o pedido 098765 ficou com R$ 95.00']]);
+});
+
 test('a consulta dos alertas alcança aprovado com erro e parcial', async () => {
   const Pg = pgCom([]);
   await A.enviarPendentes({ Pg }, { emails: 'a@exemplo.com', agora, enviar: () => assert.fail('enviou') });

@@ -132,8 +132,21 @@ function destinoDoSite(situacao, gateways) {
     : { status: 'aguardando_credito', motivo: M.CONFERIR };
 }
 
+// Cliente fora da SA1. Na B2C ele é cadastrado junto com o pedido (PedidoVenda/incluir): só
+// para se faltar algum dado do cadastro. Na B2B os clientes vêm do Protheus: faltar é erro.
+const ROTULO_CADASTRO = {
+  nome: 'nome', email: 'e-mail', telefone: 'telefone', cep: 'CEP', endereco: 'endereço', bairro: 'bairro',
+  municipio: 'município', uf: 'UF', cod_mun: 'município na tabela do Protheus', genero: 'gênero',
+  data_nascimento: 'data de nascimento', data_abertura: 'data de abertura da empresa'
+};
+function motivoCliente(loja, cadastroFaltando) {
+  if (loja !== 'b2c') return M.CLIENTE;
+  const falta = (cadastroFaltando || []).map((k) => ROTULO_CADASTRO[k] || k);
+  return falta.length ? `cliente novo, falta para o cadastro: ${falta.join(', ')}` : null;
+}
+
 function decidirDestino({ loja, numero, corte, tags, cancelado, situacao, gateways, pagamentoErp,
-                          pagamentoGateway, clienteFaltando, impedimentos }) {
+                          pagamentoGateway, clienteFaltando, cadastroFaltando, impedimentos }) {
   const ignorar = motivoIgnorar({ numero, corte, tags, cancelado, pagamentoErp });
   if (ignorar) return { status: 'ignorado', motivo: ignorar };
 
@@ -141,16 +154,9 @@ function decidirDestino({ loja, numero, corte, tags, cancelado, situacao, gatewa
   if (pagamentoErp?.erro) bloqueios.push(pagamentoErp.erro);
   if (!pagamentoErp && ehManual((gateways || [])[0])) bloqueios.push(M.SEM_ERP);
   if (estornado(situacao)) bloqueios.push(motivoSituacao(situacao));
-  if (bloqueios.length) {
-    if (clienteFaltando) bloqueios.push(M.CLIENTE);
-    return { status: 'bloqueado', motivo: bloqueios.join(' | ') };
-  }
-
-  if (clienteFaltando) {
-    // Na B2C o cliente nasce na loja e vai ao Protheus pelo REST do Diego (ou à mão).
-    // Na B2B os clientes vêm do Protheus: faltar é erro de cadastro.
-    return { status: loja === 'b2c' ? 'aguardando_cadastro' : 'bloqueado', motivo: M.CLIENTE };
-  }
+  const semCadastro = clienteFaltando ? motivoCliente(loja, cadastroFaltando) : null;
+  if (bloqueios.length) return { status: 'bloqueado', motivo: [...bloqueios, semCadastro].filter(Boolean).join(' | ') };
+  if (semCadastro) return { status: loja === 'b2c' ? 'aguardando_cadastro' : 'bloqueado', motivo: semCadastro };
 
   if (pagamentoErp) {
     const partes = pagamentoErp.partes || [];
@@ -204,10 +210,11 @@ const cepDiverge = (cepEntrega, cepCadastro) => {
 };
 
 // ---------------------------------------------------------------------------
-// CADASTRO do cliente novo, no formato do bloco `cliente` do REST do Diego (o mesmo do
-// PedidoVenda/incluir do CIOSP). Convenção do app: address1 = "Rua, Número",
-// address2 = complemento, bairro = metafield gnatus.bairro do local da empresa (pessoa
-// física não tem bairro na Shopify).
+// CADASTRO do cliente novo, no formato do bloco `cliente` do PedidoVenda/incluir.
+// Convenção do app: address1 = "Rua, Número", address2 = complemento, bairro = metafield
+// gnatus.bairro (do cliente, ou do local da empresa), porque a Shopify não tem bairro.
+// Gênero e nascimento são obrigatórios na SA1 e vêm de metafields do cliente (da empresa,
+// a data de abertura). Sem valor padrão: dado inventado em cadastro não se acha depois.
 function telefone(bruto) {
   let d = soDig(bruto);
   if (d.startsWith('55') && d.length >= 12) d = d.slice(2);
@@ -218,6 +225,15 @@ function telefone(bruto) {
     ? { ddd_celular: ddd, celular: numero }
     : { ddd, telefone: numero };
 }
+
+const HOJE = () => new Date().toISOString().slice(0, 10);
+function dataValida(v) {
+  const d = trim(v);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < '1900-01-01' || d > HOJE()) return '';
+  const lida = new Date(`${d}T00:00:00Z`);
+  return !Number.isNaN(lida.getTime()) && lida.toISOString().slice(0, 10) === d ? d : '';
+}
+const GENERO = { M: 'M', F: 'F', MASCULINO: 'M', FEMININO: 'F' };
 
 function montarCadastro(pedido, doc) {
   const empresa = pedido?.purchasingEntity?.company;
@@ -241,16 +257,21 @@ function montarCadastro(pedido, doc) {
     celular: fone.celular || '',
     cep: soDig(end.zip),
     endereco: trim(end.address1),
-    bairro: pj ? trim(local?.bairro?.value) : '',
+    bairro: trim(pj ? local?.bairro?.value : c?.bairro?.value),
     municipio: trim(end.city),
     uf: trim(end.zoneCode || end.provinceCode).toUpperCase(),
     complemento: trim(end.address2),
     ie: pj ? trim(local?.ie?.value) : '',
     suframa: pj ? trim(local?.suframa?.value) : '',
     cro: pj ? '' : trim(c?.cro?.value),
-    cro_uf: pj ? '' : trim(c?.croUf?.value).toUpperCase()
+    cro_uf: pj ? '' : trim(c?.croUf?.value).toUpperCase(),
+    genero: pj ? 'E' : (GENERO[trim(c?.genero?.value).toUpperCase()] || ''),
+    data_nascimento: dataValida(pj ? empresa?.abertura?.value : c?.nascimento?.value)
   };
-  const faltando = ['nome', 'cep', 'endereco', 'bairro', 'municipio', 'uf'].filter((k) => !cliente[k]);
+  const tem = (k) => (k === 'telefone' ? cliente.telefone || cliente.celular : cliente[k]);
+  const faltando = ['nome', 'email', 'telefone', 'cep', 'endereco', 'bairro', 'municipio', 'uf', 'genero', 'data_nascimento']
+    .filter((k) => !tem(k))
+    .map((k) => (pj && k === 'data_nascimento' ? 'data_abertura' : k));
   return { cliente, faltando };
 }
 

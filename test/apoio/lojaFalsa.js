@@ -4,12 +4,18 @@
 // SZ6010 em memória: guarda as linhas gravadas e responde às contagens por Z6_IDPORTAL.
 // `quedas` = quantas vezes a conexão cai DEPOIS de o comando ter valido: o
 // services/protheus.js repete sozinho o comando nesse caso, e aqui também.
-function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados = [] } = {}) {
+// `pedidosErp` = SC5: { id_externo: [numero, documento] }, o que o PedidoVenda/incluir criou.
+function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados = [], pedidosErp = {} } = {}) {
   const tab = [...linhas];
   const inserts = [];
   const executar = (sql, p) => {
+    if (/C5_IDPORTA = @id/.test(sql)) return pedidosErp[p.id] ? [{ num: pedidosErp[p.id][0] }] : [];
+    if (/C5_NUM = @numero/.test(sql)) return Object.values(pedidosErp).filter(([num]) => num === p.numero).map(([, cgc]) => ({ cgc }));
     if (/SA1010/.test(sql)) return cliente ? [cliente] : [];
-    if (/SB1010/.test(sql)) return Object.values(p).map((cod) => ({ cod, bloq: bloqueados.includes(cod) ? '1' : '2' }));
+    if (/SB1010/.test(sql)) {
+      return Object.values(p).map((cod) => ({ cod, bloq: bloqueados.includes(cod) ? '1' : '2', descricao: 'PECA', tipo: 'MR', ipi: 0, origem: '0' }));
+    }
+    if (/CC2010/.test(sql)) return [{ cod_mun: '05500', nome: 'BARRETOS' }];
     if (/INSERT INTO MURO\.dbo\.SZ6010/.test(sql)) {
       inserts.push({ sql, params: p });
       const protegido = /NOT EXISTS \(SELECT 1 FROM MURO\.dbo\.SZ6010 WITH \(UPDLOCK, HOLDLOCK\) WHERE Z6_IDPORTAL = @id\)/.test(sql);
@@ -25,7 +31,7 @@ function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados
       pedido: minhas.map((l) => l.num).sort().pop() || '' }];
   };
   return {
-    tab, inserts, bloqueados,
+    tab, inserts, bloqueados, pedidosErp,
     // O que a rotina do Protheus faz: põe o número do pedido em `n` linhas.
     numerar(num, n = Infinity) { tab.filter((l) => !l.num).slice(0, n).forEach((l) => { l.num = num; }); },
     connectAndQuery: async (sql, p) => {
@@ -37,18 +43,20 @@ function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados
 }
 
 // tab_shopify_pedido em memória. Entende só o que o fluxo usa: SET coluna = @param/NOW()/NULL,
-// filtro por (loja, order_number), por status e por simulado_em, e RETURNING.
+// filtro por (loja, order_number), por status, por simulado_em e pela tentativa em aberto
+// (envio_resultado), e RETURNING.
 function filaComMemoria(linhas = []) {
   const tab = new Map();
   const logs = [];
   const chave = (loja, n) => `${loja}|${Number(n)}`;
-  for (const l of linhas) tab.set(chave(l.loja, l.order_number), { pedido_erp: null, erro: null, simulado_em: null, ...l });
+  for (const l of linhas) tab.set(chave(l.loja, l.order_number), { pedido_erp: null, erro: null, simulado_em: null, envio_em: null, envio_resultado: null, ...l });
   const statusDe = (trecho) => {
     const lista = trecho.match(/status IN \(([^)]*)\)/);
     if (lista) return lista[1].match(/\w+/g);
     const um = trecho.match(/status = '(\w+)'/);
     return um ? [um[1]] : null;
   };
+  const emAberto = (l) => ['enviando', 'incerto'].includes(l.envio_resultado) && Date.now() - new Date(l.envio_em) < 15 * 60000;
   return {
     logs,
     linha: (loja, n) => tab.get(chave(loja, n)),
@@ -59,7 +67,8 @@ function filaComMemoria(linhas = []) {
       const onde = sql.slice(corte);
       const st = statusDe(onde);
       const serve = (l) => l.loja === p.loja && (p.n === undefined || l.order_number === p.n)
-        && (!st || st.includes(l.status)) && !(/\bsimulado_em IS NULL/.test(onde) && l.simulado_em);
+        && (!st || st.includes(l.status)) && !(/\bsimulado_em IS NULL/.test(onde) && l.simulado_em)
+        && !(/envio_resultado NOT IN \('enviando', 'incerto'\)/.test(onde) && emAberto(l));
       const achadas = [...tab.values()].filter(serve);
       if (/^\s*SELECT/.test(sql)) return achadas.map((l) => ({ ...l }));
       if (!/^\s*UPDATE tab_shopify_pedido/.test(sql)) throw new Error('SQL que a fila falsa não conhece: ' + sql);
@@ -68,6 +77,7 @@ function filaComMemoria(linhas = []) {
         for (const [, col, par] of set.matchAll(/(\w+) = @(\w+)/g)) l[col] = p[par];
         for (const [, col] of set.matchAll(/(\w+) = NOW\(\)/g)) l[col] = new Date();
         for (const [, col] of set.matchAll(/(\w+) = NULL/g)) l[col] = null;
+        for (const [, col, v] of set.matchAll(/(\w+) = '(\w+)'/g)) l[col] = v;
       }
       return /RETURNING/.test(sql) ? achadas.map((l) => ({ ...l })) : [];
     }
@@ -89,7 +99,9 @@ function pedidoDaLoja({ numero = 1050, itens = [['008273', 1, 100]], frete = 0, 
     paymentGatewayNames: gateways,
     customAttributes: [{ key: '_pagamento_erp', value: JSON.stringify(erp) }],
     localizedFields: { nodes: [{ key: 'TAX_CREDENTIAL_BR', value: '529.982.247-25' }] },
-    customer: { firstName: 'Ana', lastName: 'Teste' },
+    customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com', phone: '+5516999998888',
+      genero: { value: 'F' }, nascimento: { value: '1990-05-17' }, bairro: { value: 'Centro' },
+      defaultAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' } },
     shippingAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' },
     shippingLines: { nodes: [] },
     lineItems: { pageInfo: { hasNextPage: false }, nodes: itens.map(([sku, quantity, preco]) => ({

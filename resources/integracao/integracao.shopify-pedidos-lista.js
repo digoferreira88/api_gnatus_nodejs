@@ -1,7 +1,7 @@
 // GET /integracao/shopify/pedidos?loja=b2b|b2c&status= — fila de pedidos das lojas.
 //
 // Perm 8006 (Liberação Financeira) vê tudo. Perm 8010 (equipe de cadastro) vê só os
-// pedidos parados à espera do cadastro do cliente no Protheus, sem os dados de
+// pedidos parados por falta de dado no cadastro do cliente, sem os dados de
 // crédito: pedido parado por análise de crédito é informação sensível (decisão de
 // 02/10, mantida).
 
@@ -43,7 +43,7 @@ const rota = (app) => ({
 
       const linhas = await Pg.connectAndQuery(
         `SELECT p.loja, p.order_number, cnpj, cliente_erp, itens, valor, frete, cond_pag, forma_pag,
-                status, motivo, pedido_erp, erro, cadastro, cadastro_erro, cadastro_tentativas,
+                status, motivo, pedido_erp, erro, cadastro, envio_resultado,
                 decidido_por, decisao_motivo, credito_score, credito_resumo,
                 TO_CHAR(recebido_em   AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') recebido,
                 TO_CHAR(status_desde  AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') status_desde,

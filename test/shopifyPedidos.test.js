@@ -6,6 +6,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Pedidos = require('../services/shopifyPedidos');
 
+// O que o Comercial define para a loja (shopifyPedidoVenda.configDaLoja).
+Object.assign(process.env, { SHOPIFY_B2C_TIPO_GNATUS: 'DIG', SHOPIFY_B2C_VENDEDOR: '000091', SHOPIFY_B2C_TRANSPORTADORA: '000001' });
+
 function protheusFalso(mapa) {
   const chamadas = [];
   return {
@@ -32,7 +35,8 @@ function pedidoB2C(op = {}) {
     paymentGatewayNames: op.gateways || ['Getnet Pix'],
     customAttributes: op.semErp ? [] : [{ key: '_pagamento_erp', value: JSON.stringify(op.erp || pixSite) }],
     localizedFields: { nodes: [{ key: 'TAX_CREDENTIAL_BR', value: '529.982.247-25' }] },
-    customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com',
+    customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com', phone: '+5516999998888',
+      genero: { value: 'F' }, nascimento: { value: '1990-05-17' }, bairro: { value: 'Centro' },
       defaultAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' } },
     shippingAddress: { address1: 'Rua X, 282', city: 'Barretos', provinceCode: 'SP', zip: '14780-000' },
     shippingLines: { nodes: [] },
@@ -43,7 +47,10 @@ function pedidoB2C(op = {}) {
 }
 
 const clienteSa1 = { cod: '012345', loja: '01', nome: 'ANA TESTE', bloqueado: '2', uf: 'SP', cep: '14780000' };
-const sa1ESb1Ok = { SA1010: [clienteSa1], SB1010: [{ cod: '008273', bloq: '2' }] };
+const chicote = { cod: '008273', bloq: '2', descricao: 'CHICOTE', tipo: 'MR', ipi: 0, origem: '0' };
+const barretos = [{ cod_mun: '05500', nome: 'BARRETOS' }];
+const sa1ESb1Ok = { SA1010: [clienteSa1], SB1010: [chicote] };
+const clienteNovo = { SB1010: [chicote], CC2010: barretos };                  // SA1 vazio
 const opc = { loja: 'b2c', corte: 1001 };
 
 test('sem-integracao não consulta o Protheus', async () => {
@@ -54,14 +61,54 @@ test('sem-integracao não consulta o Protheus', async () => {
   assert.equal(P.chamadas.length, 0);
 });
 
-test('cliente novo da B2C com pix do site pago vai para aguardando_cadastro com os dados prontos', async () => {
-  const P = protheusFalso({ SB1010: [{ cod: '008273', bloq: '2' }] });          // SA1 vazio
-  const m = await Pedidos.montar({ Protheus: P }, pedidoB2C(), opc);
-  assert.equal(m.destino.status, 'aguardando_cadastro');
-  assert.equal(m.clienteFaltando, true);
-  assert.equal(m.cadastro.cliente.cgc, '52998224725');
-  assert.equal(m.payload.loja, 'b2c');
+test('cliente novo da B2C com os dados completos: aprovado, e o cadastro vai junto no pedido', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(clienteNovo) }, pedidoB2C(), opc);
+  assert.deepEqual([m.destino.status, m.pronto, m.clienteFaltando], ['aprovado', true, true]);
+  assert.deepEqual([m.payload.clienteErp, m.payload.clienteLoja], ['', '']);
+  const c = m.payload.cliente;
+  assert.deepEqual([c.cgc, c.genero, c.data_nascimento, c.bairro, c.cod_mun], ['52998224725', 'F', '1990-05-17', 'Centro', '05500']);
+  assert.deepEqual(m.cadastro, { cliente: c, faltando: [] });
+});
+
+test('cliente novo da B2C sem gênero e bairro: aguardando_cadastro, com o que falta', async () => {
+  const p = pedidoB2C();
+  delete p.customer.genero;
+  delete p.customer.bairro;
+  const m = await Pedidos.montar({ Protheus: protheusFalso(clienteNovo) }, p, opc);
+  assert.deepEqual([m.destino.status, m.pronto], ['aguardando_cadastro', false]);
+  assert.equal(m.destino.motivo, 'cliente novo, falta para o cadastro: bairro, gênero');
+  assert.deepEqual(m.cadastro.faltando, ['bairro', 'genero']);
+});
+
+test('cidade que não existe na tabela do Protheus falta no cadastro', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso({ ...clienteNovo, CC2010: [{ cod_mun: '50308', nome: 'SAO PAULO' }] }) }, pedidoB2C(), opc);
+  assert.equal(m.destino.motivo, 'cliente novo, falta para o cadastro: município na tabela do Protheus');
+});
+
+// "Não consegui ler" não pode virar "município não existe": o pedido pararia à toa.
+test('sem resposta do Protheus para os municípios é erro, não dado faltando', async () => {
+  const P = protheusFalso(clienteNovo);
+  const original = P.connectAndQuery;
+  P.connectAndQuery = async (sql, p) => { if (sql.includes('CC2010')) throw new Error('rede'); return original(sql, p); };
+  await assert.rejects(Pedidos.montar({ Protheus: P }, pedidoB2C(), opc), /municípios no Protheus/);
+});
+
+// O Protheus entrega no endereço do cadastro, que nasce do endereço do cliente na loja.
+test('cliente novo com entrega em outro CEP bloqueia', async () => {
+  const p = pedidoB2C();
+  p.shippingAddress.zip = '01310-100';
+  const m = await Pedidos.montar({ Protheus: protheusFalso(clienteNovo) }, p, opc);
+  assert.equal(m.destino.status, 'bloqueado');
+  assert.match(m.destino.motivo, /endereço de entrega \(CEP 01310100\) diferente do cadastro na loja \(CEP 14780000\)/);
+});
+
+test('na B2B cliente fora do Protheus continua bloqueado, sem consultar município', async () => {
+  const P = protheusFalso(clienteNovo);
+  const m = await Pedidos.montar({ Protheus: P }, pedidoB2C({ tags: [] }), { loja: 'b2b', corte: 1001 });
+  assert.equal(m.destino.status, 'bloqueado');
+  assert.match(m.destino.motivo, /cliente não cadastrado no Protheus/);
   assert.equal(m.pronto, false);
+  assert.ok(!P.chamadas.some((c) => c.sql.includes('CC2010')));
 });
 
 test('cliente existente, pix do site pago: aprovado e pronto com o payload da B2C', async () => {
@@ -69,9 +116,39 @@ test('cliente existente, pix do site pago: aprovado e pronto com o payload da B2
   assert.equal(m.destino.status, 'aprovado');
   assert.equal(m.pronto, true);
   assert.deepEqual(
-    [m.payload.loja, m.payload.orderNumber, m.payload.cnpj, m.payload.clienteErp, m.payload.condPag, m.payload.formaPag, m.payload.tabelaPreco, m.payload.transportadora],
-    ['b2c', 1050, '52998224725', '012345', '000', '2', '', 'FOB']);
-  assert.deepEqual(m.payload.itens, [{ produto: '008273', quantidade: 1, preco: 100, precoCheio: 100, descricao: 'Chicote' }]);
+    [m.payload.loja, m.payload.orderNumber, m.payload.cnpj, m.payload.clienteErp, m.payload.clienteLoja, m.payload.condPag, m.payload.formaPag],
+    ['b2c', 1050, '52998224725', '012345', '01', '001', '2']);
+  assert.deepEqual([m.payload.tipoGnatus, m.payload.vendedor, m.payload.transportadora], ['DIG', '000091', '000001']);
+  assert.deepEqual(m.payload.itens, [{ produto: '008273', quantidade: 1, preco: 100, precoCheio: 100, descricao: 'Chicote', tes: '531' }]);
+});
+
+test('a TES usa a UF e o contribuinte do cadastro no Protheus', async () => {
+  const computador = { cod: '008027', bloq: '2', descricao: 'COMPUTADOR', tipo: 'MR', ipi: 0, origem: '0' };
+  const tes = async (cliente) => {
+    const m = await Pedidos.montar({ Protheus: protheusFalso({ SA1010: [{ ...clienteSa1, ...cliente }], SB1010: [computador] }) }, pedidoB2C({ sku: '008027' }), opc);
+    return m.payload.itens[0].tes;
+  };
+  assert.deepEqual([await tes({ contrib: '1' }), await tes({ contrib: '2' })], ['623', '531']);
+});
+
+test('item sem TES definida bloqueia com o motivo', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso({ ...sa1ESb1Ok, SA1010: [{ ...clienteSa1, suframa: '123456' }] }) }, pedidoB2C(), opc);
+  assert.equal(m.destino.status, 'bloqueado');
+  assert.match(m.destino.motivo, /TES da Zona Franca a definir/);
+});
+
+test('sem tipo, vendedor ou transportadora definidos no .env a loja não envia', async () => {
+  delete process.env.SHOPIFY_B2C_VENDEDOR;
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C(), opc);
+  process.env.SHOPIFY_B2C_VENDEDOR = '000091';
+  assert.equal(m.destino.status, 'bloqueado');
+  assert.match(m.destino.motivo, /falta definir para a loja B2C: vendedor \(SHOPIFY_B2C_VENDEDOR no \.env\)/);
+});
+
+test('a B2B segue com a tabela de preço, o FOB e sem TES: quem põe é a rotina da SZ6010', async () => {
+  const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ tags: [] }), { loja: 'b2b', corte: 1001 });
+  assert.deepEqual([m.payload.tabelaPreco, m.payload.transportadora, m.payload.condPag], ['007', 'FOB', '000']);
+  assert.ok(!('tes' in m.payload.itens[0]) && !('cliente' in m.payload));
 });
 
 test('pago com clique no painel (gateway manual) não é aprovado sozinho', async () => {
@@ -138,6 +215,11 @@ test('frete grátis: vale o frete que o cliente pagou, não o de tabela', async 
 test('frete com desconto parcial entra no total e vai para o ERP', async () => {
   const m = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, pedidoB2C({ freteCheio: '29.69', fretePago: '10.00', total: '110.00' }), opc);
   assert.deepEqual([m.destino.status, m.payload.frete], ['aprovado', 10]);
+});
+
+test('a consulta pede os dados do cadastro que o app grava', () => {
+  for (const chave of ['genero', 'data_nascimento', 'data_abertura']) assert.match(Pedidos.CAMPOS, new RegExp(`key: "${chave}"`));
+  assert.equal(Pedidos.CAMPOS.match(/bairro: metafield/g).length, 2);          // cliente e local da empresa
 });
 
 test('a consulta pede o frete já com desconto', () => {

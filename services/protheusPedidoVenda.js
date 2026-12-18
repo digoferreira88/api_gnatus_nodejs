@@ -39,14 +39,12 @@ async function uma(url, auth, corpo, fetchImpl, timeoutMs) {
 }
 
 /**
- * POST num REST custom do Protheus, com a mesma regra de repetição (só no 503).
- * Usado pelo PedidoVenda/incluir (CIOSP) e pelo Cliente/incluir (loja B2C).
  * @returns {Promise<{ http: number, corpo: object|null, erro: null|'TIMEOUT'|'REDE'|'CONFIG', duracao_ms: number, tentativas: number }>}
  */
-async function postarRest({ pathPadrao, envPath, timeoutEnv, timeoutPadrao }, payload, opts = {}) {
+async function incluirPedido(payload, opts = {}) {
   const env = opts.env || process.env;
   const fetchImpl = opts.fetch || globalThis.fetch;
-  const timeoutMs = opts.timeoutMs || Number(env[timeoutEnv]) || timeoutPadrao;
+  const timeoutMs = opts.timeoutMs || Number(env.PROTHEUS_PV_TIMEOUT_MS) || 180000;
   const esperaRetryMs = opts.esperaRetryMs != null ? opts.esperaRetryMs : ESPERA_RETRY_MS;
 
   const base = trim(env.PROTHEUS_API_URL);
@@ -56,7 +54,7 @@ async function postarRest({ pathPadrao, envPath, timeoutEnv, timeoutPadrao }, pa
     return { http: 0, corpo: null, erro: 'CONFIG', duracao_ms: 0, tentativas: 0 };
   }
 
-  const url = base.replace(/\/+$/, '') + (trim(env[envPath]) || pathPadrao);
+  const url = base.replace(/\/+$/, '') + (trim(env.PROTHEUS_API_PATH_PEDIDO_VENDA) || '/PedidoVenda/incluir');
   const auth = 'Basic ' + Buffer.from(`${usuario}:${senha}`).toString('base64');
   const corpo = JSON.stringify(payload);
   const inicio = Date.now();
@@ -71,11 +69,4 @@ async function postarRest({ pathPadrao, envPath, timeoutEnv, timeoutPadrao }, pa
   return { http: r.http, corpo: r.corpo, erro: r.erro, duracao_ms: Date.now() - inicio, tentativas };
 }
 
-async function incluirPedido(payload, opts = {}) {
-  return postarRest({
-    pathPadrao: '/PedidoVenda/incluir', envPath: 'PROTHEUS_API_PATH_PEDIDO_VENDA',
-    timeoutEnv: 'PROTHEUS_PV_TIMEOUT_MS', timeoutPadrao: 180000
-  }, payload, opts);
-}
-
-module.exports = { incluirPedido, postarRest };
+module.exports = { incluirPedido };

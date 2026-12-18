@@ -1,7 +1,9 @@
-// services/shopifyPedidos.js — lê o pedido da loja e monta o payload da SZ6010.
+// services/shopifyPedidos.js — lê o pedido da loja e monta o que vai para o Protheus.
 //
-// NÃO grava nada: monta, valida e explica. Quem grava é o
-// services/protheusPedidoStaging.js, e só depois da liberação.
+// NÃO grava nada: monta, valida e explica. Quem grava, e só depois da liberação, é o
+// services/protheusPedidoStaging.js (B2B, SZ6010) ou o services/shopifyPedidoVenda.js (B2C,
+// PedidoVenda/incluir). Na B2C o payload leva também a TES de cada item, o que o Comercial
+// definiu para a loja e o cadastro do cliente, que o Protheus usa se ele ainda não existir.
 //
 // Duas lojas (17/12/2026): B2B (`portal-gnatus`) e B2C (`ri01cu-za`). As decisões
 // (documento, pagamento do app, destino, itens, cadastro) são puras e moram em
@@ -20,6 +22,10 @@ const Api = require('./shopifyApi');
 const Pagamento = require('./shopifyPagamento');
 const Staging = require('./protheusPedidoStaging');
 const Regras = require('./shopifyPedidoRegras');
+const PedidoVenda = require('./shopifyPedidoVenda');
+const { tesDoItem } = require('./shopifyTes');
+const { lerMunicipios } = require('./ciospProtheus');
+const { acharMunicipio } = require('./ciospProtheusProposta');
 
 const trim = (v) => String(v == null ? '' : v).trim();
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -41,13 +47,17 @@ const CAMPOS = `
     cpf: metafield(namespace: "gnatus", key: "cpf") { value }
     cro: metafield(namespace: "gnatus", key: "cro") { value }
     croUf: metafield(namespace: "gnatus", key: "cro_uf") { value }
+    genero: metafield(namespace: "gnatus", key: "genero") { value }
+    nascimento: metafield(namespace: "gnatus", key: "data_nascimento") { value }
+    bairro: metafield(namespace: "gnatus", key: "bairro") { value }
     defaultAddress { address1 address2 city provinceCode zip phone }
   }
   purchasingEntity {
     __typename
     ... on PurchasingCompany {
       company { id name externalId
-        nomeFantasia: metafield(namespace: "gnatus", key: "nome_fantasia") { value } }
+        nomeFantasia: metafield(namespace: "gnatus", key: "nome_fantasia") { value }
+        abertura: metafield(namespace: "gnatus", key: "data_abertura") { value } }
       location { id name taxRegistrationId
         ie: metafield(namespace: "gnatus", key: "inscricao_estadual") { value }
         suframa: metafield(namespace: "gnatus", key: "suframa") { value }
@@ -106,8 +116,32 @@ async function listarDesde(loja, { dias = 7, max = 5000, agora = new Date() } = 
   return { pedidos: todos.slice(0, max), truncado: temMais || todos.length > max };
 }
 
-// Monta o pedido pronto para a staging, com tudo que impede o envio explicitado, e o
-// destino dele no fluxo (ignorado, bloqueado, aguardando_*, aprovado, recebido).
+// Cadastro do cliente da B2C, com o município no código da tabela do Protheus (CC2). Só
+// procura o município de quem vai ser cadastrado. Protheus sem resposta é erro, e o pedido é
+// tentado de novo: "não consegui ler" não pode virar "falta o município".
+async function cadastroB2C(Protheus, pedido, documento, novo) {
+  const { cliente, faltando } = Regras.montarCadastro(pedido, documento);
+  if (novo && cliente.uf && cliente.municipio) {
+    const lista = await lerMunicipios({ services: { Protheus } }, cliente.uf);
+    if (!Array.isArray(lista)) throw new Error('não deu para ler os municípios no Protheus');
+    cliente.cod_mun = acharMunicipio(lista, cliente.municipio)?.cod_mun || '';
+    if (!cliente.cod_mun) faltando.push('cod_mun');
+  }
+  return { cliente, faltando };
+}
+
+// A TES de cada item, pelo produto e por quem compra. Devolve os motivos dos que não têm.
+function porTes(itens, dados, comprador) {
+  const erros = itens.filter((it) => dados[it.produto]).map((it) => {
+    const { tes, erro } = tesDoItem(dados[it.produto], comprador);
+    it.tes = tes;
+    return erro;
+  });
+  return [...new Set(erros.filter(Boolean))];
+}
+
+// Monta o pedido pronto para o envio, com tudo que o impede explicitado, e o destino dele
+// no fluxo (ignorado, bloqueado, aguardando_*, aprovado, recebido).
 async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {}) {
   const avisos = [];
   const impedimentos = [];
@@ -146,20 +180,19 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
       valor: num(s?.originalPriceSet?.shopMoney?.amount)
     }))
   };
-  const tabelaPreco = loja === 'b2c'
-    ? trim(process.env.SHOPIFY_B2C_TABELA_PRECO)
-    : (trim(process.env.SHOPIFY_TABELA_PRECO) || '007');
-  const payloadCom = (cliente, pag) => ({
+  const b2c = loja === 'b2c';
+  const payloadCom = (cliente, pag, cadastro) => ({
     loja,
     orderNumber: numero,
     cnpj: documento.usado,
     clienteErp: cliente?.achou ? cliente.codigo : '',
     condPag: pag?.ok ? pag.cond : '',
     formaPag: pag?.ok ? pag.forma : '',
-    tabelaPreco,
-    transportadora: 'FOB',
     frete,
-    itens: lido.itens
+    itens: lido.itens,
+    ...(b2c
+      ? { ...PedidoVenda.configDaLoja(), tabelaPreco: '', clienteLoja: cliente?.achou ? cliente.loja : '', cliente: cadastro?.cliente || null }
+      : { tabelaPreco: trim(process.env.SHOPIFY_TABELA_PRECO) || '007', transportadora: 'FOB' })
   });
 
   // Ignorado (sem-integracao, cancelado, antes do corte, forma que não integra) não
@@ -181,7 +214,7 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
     const lista = documento.fontes.filter((x) => x.valido).map((x) => `${x.origem} ${x.doc}`).join(' × ');
     // Na B2C quem compra é pessoa física ou empresa nova: documento que diverge é dúvida
     // sobre QUEM é o cliente, e a integração não escolhe. Na B2B segue o do checkout.
-    if (loja === 'b2c') impedimentos.push(`documento diverge: ${lista}`);
+    if (b2c) impedimentos.push(`documento diverge: ${lista}`);
     else avisos.push(`documento diverge: ${lista} (usando ${documento.usado})`);
   }
 
@@ -199,24 +232,30 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
   if (cliente?.achou && extId && /^[A-Za-z0-9]+$/.test(extId) && extId !== cliente.codigo) {
     avisos.push(`empresa da loja aponta para o ERP ${extId}, mas o documento resolveu ${cliente.codigo}`);
   }
-  const cadastro = clienteFaltando ? Regras.montarCadastro(pedido, documento.usado) : null;
+  let cadastro = null;
+  if (documento.usado && b2c) cadastro = await cadastroB2C(Protheus, pedido, documento.usado, clienteFaltando);
+  else if (clienteFaltando) cadastro = Regras.montarCadastro(pedido, documento.usado);
 
-  // O ERP fatura e despacha para o endereço da SA1; o frete foi calculado para o do
-  // pedido. Na B2C (cliente final, um endereço) divergência para o pedido.
-  if (loja === 'b2c' && cliente?.achou && Regras.cepDiverge(entrega.cep, cliente.cep)) {
-    impedimentos.push(`endereço de entrega (CEP ${entrega.cep.replace(/\D/g, '')}) diferente do cadastro no Protheus (CEP ${cliente.cep})`);
+  // O ERP fatura e despacha para o endereço da SA1, que no cliente novo nasce do cadastro
+  // da loja; o frete foi calculado para o do pedido. Na B2C (cliente final, um endereço)
+  // divergência para o pedido.
+  if (b2c && cliente) {
+    const [cep, onde] = cliente.achou ? [cliente.cep, 'no Protheus'] : [cadastro.cliente.cep, 'na loja'];
+    if (Regras.cepDiverge(entrega.cep, cep)) {
+      impedimentos.push(`endereço de entrega (CEP ${entrega.cep.replace(/\D/g, '')}) diferente do cadastro ${onde} (CEP ${cep})`);
+    }
   }
 
   // --- pagamento ---
   let pagamento = null;
   let pagamentoGateway = null;
   if (pagamentoErp && !pagamentoErp.erro) {
-    pagamento = Pagamento.resolverApp(pagamentoErp);
+    pagamento = Pagamento.resolverApp(pagamentoErp, loja);
     if (!pagamento.ok) impedimentos.push(pagamento.motivo);
   } else if (!pagamentoErp && gateway.toLowerCase() !== 'manual') {
     // A tabela de gateway e faixa de valor é da B2B. As formas do checkout da B2C (Q5) e as
     // condições delas (Q2) ainda não foram definidas: o pedido para, não adivinhamos.
-    pagamento = loja === 'b2c'
+    pagamento = b2c
       ? { ok: false, motivo: `forma de pagamento do site "${gateway || '(vazia)'}" ainda sem condição definida para a loja B2C (Q2/Q5, Financeiro)` }
       : Pagamento.resolver(gateway, total);
     pagamentoGateway = pagamento;
@@ -235,35 +274,39 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
       impedimentos.push(`produto(s) fora do Protheus: ${prod.faltando.join(', ')}${composto ? ' — SKU composto sem regra (Q1)' : ''}`);
     }
     if (prod.bloqueados.length) impedimentos.push(`produto(s) bloqueado(s) no Protheus: ${prod.bloqueados.join(', ')}`);
+    const novo = cadastro?.cliente;
+    const comprador = cliente?.achou ? cliente : { uf: novo?.uf, suframa: novo?.suframa, contribuinte: !!novo?.ie };
+    // Cliente novo sem UF já para por falta de cadastro.
+    if (b2c && (cliente?.achou || comprador.uf)) impedimentos.push(...porTes(lido.itens, prod.dados, comprador));
   }
   // Linha sem SKU ou leitura cortada já explicam a diferença de total.
   const totalErro = Regras.conferirTotal({ soma: lido.soma, frete, total, unidades: lido.unidades });
   if (totalErro && !lido.semSku.length && !lido.maisDe100) impedimentos.push(totalErro);
 
-  const payload = payloadCom(cliente, pagamento);
-  // Regras da staging (tamanho de campo, documento, faixa). Sem documento, o motivo já
+  const payload = payloadCom(cliente, pagamento, cadastro);
+  // Regras de quem envia (tamanho de campo, documento, faixa). Sem documento, o motivo já
   // está nos impedimentos.
   if (documento.usado) {
-    for (const e of Staging.validar(payload)) if (!impedimentos.includes(e)) impedimentos.push(e);
+    for (const e of (b2c ? PedidoVenda : Staging).validar(payload)) if (!impedimentos.includes(e)) impedimentos.push(e);
   }
 
   const destino = Regras.decidirDestino({
     loja, numero, corte, tags, cancelado, situacao, gateways, pagamentoErp, pagamentoGateway,
-    clienteFaltando, impedimentos
+    clienteFaltando, cadastroFaltando: cadastro?.faltando, impedimentos
   });
 
   return {
     ...base,
     cliente,
     clienteFaltando,
-    cadastro,
+    cadastro: clienteFaltando ? cadastro : null,
     pagamento,
     exigeCredito: destino.status === 'aguardando_credito',
     payload,
     avisos,
     impedimentos,
     destino,
-    pronto: !impedimentos.length && !clienteFaltando && !['ignorado', 'bloqueado'].includes(destino.status)
+    pronto: !impedimentos.length && !['ignorado', 'bloqueado', 'aguardando_cadastro'].includes(destino.status)
   };
 }
 

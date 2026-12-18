@@ -1,8 +1,8 @@
-// Ciclo do fluxo de pedidos de uma loja Shopify → Protheus (SZ6010).
+// Ciclo do fluxo de pedidos de uma loja Shopify → Protheus.
 //
 // Uma rodada: lê os pedidos alterados nos últimos dias → registra os novos → reavalia os
-// pendentes → (B2C) cadastra clientes novos pelo REST → envia os aprovados à staging
-// → confere o número devolvido pelo Protheus → manda os alertas.
+// pendentes → envia os aprovados (B2B: staging SZ6010; B2C: PedidoVenda/incluir, que já
+// devolve o número) → confere a SZ6010 → manda os alertas.
 //
 // Cada etapa é isolada: a que falha vai para `erros` e as outras seguem. Com a loja fora
 // do ar, reavaliar e enviar são puladas (dariam o mesmo erro em cada pedido). Três rodadas
@@ -10,9 +10,12 @@
 //
 // Chaves do .env por loja (b2b = SHOPIFY_PEDIDOS_*, b2c = SHOPIFY_B2C_PEDIDOS_*):
 //   *_ATIVO=1     liga a rodada do agendador (padrão: desligado)
-//   *_SIMULAR=0   grava de verdade na SZ6010 (padrão: só simula)
+//   *_SIMULAR=0   grava de verdade no Protheus (padrão: só simula)
 //   *_CORTE=N     primeiro pedido a integrar; sem ele a loja não roda
-//   SHOPIFY_B2C_CADASTRO_ATIVO=1  chama o REST de cliente do Protheus (só B2C)
+//   SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP=1  na simulação, o Protheus também confere o pedido
+//                 (PedidoVenda/incluir com simular = true, que não grava)
+//   SHOPIFY_B2C_TIPO_GNATUS, _VENDEDOR, _TRANSPORTADORA  iguais em todo pedido da B2C; sem
+//                 eles os pedidos ficam bloqueados (shopifyPedidoVenda.js)
 //   SHOPIFY_PEDIDOS_ALERTA_EMAILS  destinatários dos alertas (vírgula)
 //
 // A rodada manual (botão da tela) roda mesmo com a loja desligada, mas aí só simula.
@@ -32,7 +35,7 @@ function config(loja, env = process.env) {
     ativo: env[p + 'ATIVO'] === '1',
     simular: env[p + 'SIMULAR'] !== '0',
     corte: Number.isInteger(corte) && corte > 0 ? corte : null,
-    cadastroAtivo: loja === 'b2c' && env.SHOPIFY_B2C_CADASTRO_ATIVO === '1',
+    simularErp: loja === 'b2c' && env.SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP === '1',
   };
 }
 
@@ -96,10 +99,8 @@ async function rodar(services, loja, { origem = 'CRON', manual = false, env = pr
 
     const reavaliados = lista && await etapa('reavaliar', () => Fluxo.reavaliarPendentes(services, loja, opc));
     if (reavaliados?.erros) erros.push(`reavaliar: erro em ${reavaliados.erros} pedido(s), ver o histórico de cada um`);
-    const cadastro = cfg.cadastroAtivo
-      ? await etapa('cadastrar clientes', () => Fluxo.cadastrarPendentes({ Pg }, loja, { simular, origem }))
-      : null;
-    const envio = lista && await etapa('enviar', () => Fluxo.enviarAprovados(services, loja, { simular, origem, corte: cfg.corte }));
+    const envio = lista && await etapa('enviar', () =>
+      Fluxo.enviarAprovados(services, loja, { simular, simularErp: cfg.simularErp, manual, origem, corte: cfg.corte }));
     const conciliacao = await etapa('conferir no Protheus', () => Fluxo.conciliar(services, loja, { origem }));
     if (conciliacao?.erros) erros.push(`conferir no Protheus: ${conciliacao.detalhes.join('; ')}`);
     const emails = env.SHOPIFY_PEDIDOS_ALERTA_EMAILS;
@@ -107,7 +108,7 @@ async function rodar(services, loja, { origem = 'CRON', manual = false, env = pr
     // Na rodada manual quem clicou já vê o erro na tela.
     if (!manual) await acompanharFalhas(loja, erros, emails);
 
-    return { loja, simular, lidos: lidos.length, novos, erros, reavaliados, cadastro, envio, conciliacao, alertas };
+    return { loja, simular, lidos: lidos.length, novos, erros, reavaliados, envio, conciliacao, alertas };
   } finally {
     rodando[loja] = false;
   }

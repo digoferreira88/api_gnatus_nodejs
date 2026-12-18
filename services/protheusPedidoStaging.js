@@ -43,11 +43,10 @@ const LIMITE_INT = 2147483647;
 // 500.000 + número do pedido: fica acima do máximo do portal, cabe folgado no int
 // (teto 2.147.483.647) e identifica a origem só de olhar.
 //
-// Loja B2C (17/12/2026): também numera a partir do #1001, então ganha faixa própria,
-// 700.000 + n. Medido em 17/12: a rotina ADVPL não usa marca d'água (processa pelo
-// Z6_NUM vazio), então faixas separadas são seguras. Cada faixa comporta 200.000
-// pedidos; número maior que isso invadiria a faixa da outra loja e é recusado.
-const OFFSET = { b2b: 500000, b2c: 700000 };
+// A faixa comporta 200.000 pedidos: de 700.000 em diante é do CIOSP, e 800.000 em diante é da
+// loja B2C, que não passa por aqui (vai pelo PedidoVenda/incluir, shopifyPedidoVenda.js).
+// Número maior que isso é recusado.
+const OFFSET = { b2b: 500000 };
 const TETO_NUMERO = 200000;
 const OFFSET_SHOPIFY = OFFSET.b2b;
 const idStaging = (orderNumber, loja = 'b2b') => OFFSET[loja] + Number(orderNumber || 0);
@@ -220,7 +219,8 @@ async function resolverCliente(Protheus, cnpj) {
   const r = await Protheus.connectAndQuery(
     `SELECT TOP 5 RTRIM(A1_COD) cod, RTRIM(A1_LOJA) loja, RTRIM(A1_NOME) nome,
             RTRIM(ISNULL(A1_MSBLQL,'')) bloqueado, RTRIM(ISNULL(A1_EST,'')) uf,
-            RTRIM(ISNULL(A1_CEP,'')) cep
+            RTRIM(ISNULL(A1_CEP,'')) cep, RTRIM(ISNULL(A1_CONTRIB,'')) contrib,
+            RTRIM(ISNULL(A1_SUFRAMA,'')) suframa
        FROM SA1010 WITH (NOLOCK)
       WHERE D_E_L_E_T_ <> '*' AND REPLACE(REPLACE(REPLACE(RTRIM(A1_CGC),'.',''),'/',''),'-','') = @cnpj
       ORDER BY A1_LOJA`, { cnpj: d });
@@ -233,6 +233,8 @@ async function resolverCliente(Protheus, cnpj) {
     nome: trim(c.nome),
     uf: trim(c.uf),
     cep: soDig(c.cep),
+    contribuinte: trim(c.contrib) === '1',
+    suframa: trim(c.suframa),
     bloqueado: trim(c.bloqueado) === '1',
     lojas: r.length
   };
@@ -240,7 +242,7 @@ async function resolverCliente(Protheus, cnpj) {
 
 // Os códigos existem na SB1 e estão liberados? A rotina ADVPL não avisa quando um item
 // não vira pedido (é o caso "parcial" da conciliação). SKU composto da B2C
-// ("005519-BOMBA") cai aqui como inexistente.
+// ("005519-BOMBA") cai aqui como inexistente. `dados` é o que decide a TES (shopifyTes.js).
 async function conferirProdutos(Protheus, codigos) {
   const unicos = [...new Set((codigos || []).map(trim).filter(Boolean))];
   const achados = new Map();
@@ -249,14 +251,18 @@ async function conferirProdutos(Protheus, codigos) {
     const params = {};
     lote.forEach((c, j) => { params[`c${j}`] = c; });
     const r = await Protheus.connectAndQuery(
-      `SELECT RTRIM(B1_COD) cod, RTRIM(ISNULL(B1_MSBLQL,'')) bloq
+      `SELECT RTRIM(B1_COD) cod, RTRIM(ISNULL(B1_MSBLQL,'')) bloq, RTRIM(B1_DESC) descricao,
+              RTRIM(B1_TIPO) tipo, B1_IPI ipi, RTRIM(B1_ORIGEM) origem
          FROM SB1010 WITH (NOLOCK)
         WHERE D_E_L_E_T_ <> '*' AND B1_COD IN (${lote.map((_, j) => `@c${j}`).join(',')})`, params);
-    for (const l of r) achados.set(trim(l.cod), trim(l.bloq));
+    for (const l of r) achados.set(trim(l.cod), l);
   }
   return {
     faltando: unicos.filter((c) => !achados.has(c)),
-    bloqueados: unicos.filter((c) => achados.get(c) === '1')
+    bloqueados: unicos.filter((c) => trim(achados.get(c)?.bloq) === '1'),
+    dados: Object.fromEntries([...achados].map(([codigo, l]) => [codigo, {
+      codigo, descricao: trim(l.descricao), tipo: trim(l.tipo), ipi: num(l.ipi), origem: trim(l.origem)
+    }]))
   };
 }
 

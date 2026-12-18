@@ -20,7 +20,6 @@ function dublar(t, { listar = lista([]), configurado = true } = {}) {
   t.mock.method(Pedidos, 'listarDesde', listar);
   t.mock.method(Fluxo, 'registrar', async (s, loja, p) => ({ jaExistia: false, orderNumber: p.number, status: 'aprovado' }));
   t.mock.method(Fluxo, 'reavaliarPendentes', async () => ({ reavaliados: 0, mudaram: 0 }));
-  t.mock.method(Fluxo, 'cadastrarPendentes', async () => ({ tentados: 0 }));
   t.mock.method(Fluxo, 'enviarAprovados', async () => ({ enviados: 0, simulados: 0 }));
   t.mock.method(Fluxo, 'conciliar', async () => ({ confirmados: 0 }));
   t.mock.method(Alertas, 'enviarPendentes', async () => ({ enviados: 0 }));
@@ -28,15 +27,15 @@ function dublar(t, { listar = lista([]), configurado = true } = {}) {
 }
 
 test('padrão: desligado, simulando, sem corte', () =>
-  assert.deepEqual(Ciclo.config('b2c', {}), { ativo: false, simular: true, corte: null, cadastroAtivo: false }));
+  assert.deepEqual(Ciclo.config('b2c', {}), { ativo: false, simular: true, corte: null, simularErp: false }));
 
 test('chaves da B2C', () =>
-  assert.deepEqual(Ciclo.config('b2c', { SHOPIFY_B2C_PEDIDOS_ATIVO: '1', SHOPIFY_B2C_PEDIDOS_SIMULAR: '0', SHOPIFY_B2C_PEDIDOS_CORTE: '1003', SHOPIFY_B2C_CADASTRO_ATIVO: '1' }),
-    { ativo: true, simular: false, corte: 1003, cadastroAtivo: true }));
+  assert.deepEqual(Ciclo.config('b2c', { SHOPIFY_B2C_PEDIDOS_ATIVO: '1', SHOPIFY_B2C_PEDIDOS_SIMULAR: '0', SHOPIFY_B2C_PEDIDOS_CORTE: '1003', SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP: '1' }),
+    { ativo: true, simular: false, corte: 1003, simularErp: true }));
 
 test('a B2B não lê as chaves da B2C', () => {
   assert.equal(Ciclo.config('b2b', { SHOPIFY_B2C_PEDIDOS_ATIVO: '1' }).ativo, false);
-  assert.equal(Ciclo.config('b2b', { SHOPIFY_B2C_CADASTRO_ATIVO: '1', SHOPIFY_PEDIDOS_ATIVO: '1' }).cadastroAtivo, false);
+  assert.equal(Ciclo.config('b2b', { SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP: '1', SHOPIFY_PEDIDOS_SIMULAR_ERP: '1' }).simularErp, false);  // a SZ6010 não simula
   assert.equal(Ciclo.config('b2b', { SHOPIFY_PEDIDOS_CORTE: '1107' }).corte, 1107);
 });
 
@@ -70,12 +69,13 @@ test('manual com a loja desligada só simula', async (t) => {
   assert.equal(Fluxo.registrar.mock.calls[0].arguments[3].corte, 1001);
 });
 
-test('cadastro só chama o REST quando ligado', async (t) => {
+test('o envio sabe se a rodada é manual e se simula no Protheus', async (t) => {
   dublar(t);
-  await Ciclo.rodar(servicos, 'b2c', { manual: true, env: { SHOPIFY_B2C_PEDIDOS_CORTE: '1001' } });
-  assert.equal(Fluxo.cadastrarPendentes.mock.calls.length, 0);
-  await Ciclo.rodar(servicos, 'b2c', { manual: true, env: { SHOPIFY_B2C_PEDIDOS_CORTE: '1001', SHOPIFY_B2C_CADASTRO_ATIVO: '1' } });
-  assert.equal(Fluxo.cadastrarPendentes.mock.calls.length, 1);
+  const base = { SHOPIFY_B2C_PEDIDOS_ATIVO: '1', SHOPIFY_B2C_PEDIDOS_CORTE: '1001' };
+  await Ciclo.rodar(servicos, 'b2c', { env: base });
+  await Ciclo.rodar(servicos, 'b2c', { manual: true, origem: 'MANUAL', env: { ...base, SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP: '1' } });
+  assert.deepEqual(Fluxo.enviarAprovados.mock.calls.map((c) => [c.arguments[2].manual, c.arguments[2].simularErp, c.arguments[2].origem]),
+    [[false, false, 'CRON'], [true, true, 'MANUAL']]);
 });
 
 test('dois ciclos da mesma loja ao mesmo tempo: o segundo é recusado', async (t) => {
