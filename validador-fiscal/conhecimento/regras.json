@@ -1,0 +1,855 @@
+{
+  "versao": "2026-12-17b",
+  "conferido_em": "2026-12-17",
+  "uso": "Lido pela carga do Validador (web/carga.py). Cada valor tem fonte e diz se foi confirmado. Mudou a norma: atualize aqui, com fonte e data, e rode a carga de novo.",
+  "aliquotas": {
+    "2026": {
+      "cbs": 0.9,
+      "ibs_est": 0.1,
+      "ibs_mun": 0.0,
+      "confirmado": true,
+      "fonte": "LC 214/2025, arts. 343 e 346 (ano de teste: destaque na nota, sem recolhimento se cumpridas as obrigações acessórias)"
+    },
+    "2027": {
+      "cbs": 10.4,
+      "cbs_referencia": 10.5,
+      "ibs_est": 0.05,
+      "ibs_mun": 0.05,
+      "confirmado": false,
+      "fonte": "Alíquota de referência da CBS de 10,5% (Resolução do Senado nº 61/2026, art. 1º) menos 0,1 ponto (LC 214/2025, art. 347), sem lei da União fixando a alíquota (art. 14 §3). IBS de 0,05% + 0,05% (art. 344, confirmado). A conta de 10,4% é nossa: o Fiscal confirma. Ver reforma-regras.md §1 e §14."
+    },
+    "2028": {
+      "cbs": null,
+      "ibs_est": 0.05,
+      "ibs_mun": 0.05,
+      "confirmado": false,
+      "fonte": "IBS pelo art. 344 (confirmado); CBS de 2028 ainda não fixada."
+    }
+  },
+  "redutor_compras_governamentais": {
+    "2027": 39.7,
+    "tributo": "CBS",
+    "confirmado": true,
+    "fonte": "Resolução do Senado nº 61/2026, art. 2º (LC 214, arts. 370 e 472). Redutor do IBS em 2027 não fixado. Data do DOU (11/12/2026) só em fonte secundária."
+  },
+  "cfop_sem_fornecimento": [
+    {
+      "final": "905",
+      "operacao": "Remessa para depósito fechado ou armazém geral",
+      "cclasstrib": "410002",
+      "confirmado": false,
+      "observacao": "410002 vale só entre estabelecimentos do mesmo contribuinte (LC 214 art. 6º, II). Se o depósito for armazém geral de terceiro, cai na dúvida das remessas (410999 ou 410029). Conferir quem é o depósito de cada filial."
+    },
+    {
+      "final": "906",
+      "operacao": "Retorno de depósito fechado ou armazém geral",
+      "cclasstrib": "410002",
+      "confirmado": false,
+      "observacao": "410002 vale só entre estabelecimentos do mesmo contribuinte (LC 214 art. 6º, II). Se o depósito for armazém geral de terceiro, cai na dúvida das remessas (410999 ou 410029). Conferir quem é o depósito de cada filial."
+    },
+    {
+      "final": "907",
+      "operacao": "Retorno simbólico de depósito fechado ou armazém geral",
+      "cclasstrib": "410002",
+      "confirmado": false,
+      "observacao": "410002 vale só entre estabelecimentos do mesmo contribuinte (LC 214 art. 6º, II). Se o depósito for armazém geral de terceiro, cai na dúvida das remessas (410999 ou 410029). Conferir quem é o depósito de cada filial."
+    },
+    {
+      "final": "934",
+      "operacao": "Remessa simbólica de mercadoria depositada",
+      "cclasstrib": "410002",
+      "confirmado": false,
+      "observacao": "410002 vale só entre estabelecimentos do mesmo contribuinte (LC 214 art. 6º, II). Se o depósito for armazém geral de terceiro, cai na dúvida das remessas (410999 ou 410029). Conferir quem é o depósito de cada filial."
+    },
+    {
+      "final": "901",
+      "operacao": "Remessa para industrialização por encomenda",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "908",
+      "operacao": "Remessa em comodato",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "909",
+      "operacao": "Retorno de comodato",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "912",
+      "operacao": "Remessa para demonstração",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "913",
+      "operacao": "Retorno de demonstração",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "914",
+      "operacao": "Remessa para exposição ou feira",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "915",
+      "operacao": "Remessa para conserto ou reparo",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "916",
+      "operacao": "Retorno de conserto ou reparo",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "917",
+      "operacao": "Remessa em consignação",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "918",
+      "operacao": "Devolução de consignação",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "920",
+      "operacao": "Remessa de vasilhame ou sacaria",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "921",
+      "operacao": "Devolução de vasilhame ou sacaria",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "923",
+      "operacao": "Remessa por conta e ordem de terceiros (venda à ordem)",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "924",
+      "operacao": "Remessa para industrialização por conta e ordem",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "925",
+      "operacao": "Retorno de industrialização por conta e ordem",
+      "cclasstrib": "410999",
+      "confirmado": false,
+      "observacao": "A tabela oficial não tem código para remessa sem venda: 410999 (não onerosa sem previsão) ou 410029 (acobertada só pelo ICMS). Fontes secundárias divergem; decisão formal do Fiscal (reforma-regras.md §3.3)."
+    },
+    {
+      "final": "949",
+      "operacao": "Outra saída não especificada (conferir nota a nota)",
+      "cclasstrib": "-",
+      "confirmado": false
+    }
+  ],
+  "exterior": {
+    "operacao": "Exportação",
+    "cclasstrib": "410004",
+    "confirmado": true,
+    "excecoes": {
+      "930": {
+        "operacao": "Devolução de bem em admissão temporária",
+        "cclasstrib": "410999",
+        "confirmado": false,
+        "observacao": "Não é exportação; não onerosa. Mesma dúvida das remessas."
+      }
+    },
+    "fonte": "LC 214 art. 8º; cClassTrib 410004 (exportação direta). Venda a comercial exportadora habilitada: 550001 com gTribRegular."
+  },
+  "cst_sem_grupo": [],
+  "parametros": {
+    "MV_RTC55": {
+      "funcao": "Data a partir da qual a NF-e sai com o grupo IBS/CBS",
+      "se_faltar": "a NF-e sai sem o grupo IBS/CBS"
+    },
+    "MV_CSTGXML": {
+      "funcao": "CSTs que geram o grupo IBS/CBS no XML",
+      "se_faltar": "nenhum CST gera o grupo IBS/CBS"
+    },
+    "MV_DESPICO": {
+      "funcao": "Data que desliga o PIS e a COFINS calculados pela TES",
+      "se_faltar": "o PIS e a COFINS continuam saindo pela TES em 2027 (pacote fiscal de 11/12/2026 não aplicado)"
+    },
+    "MV_2500240": {
+      "funcao": "Data da regra I08-141 e da nota de crédito tipo 06",
+      "se_faltar": "pacote fiscal de dezembro de 2026 não aplicado"
+    },
+    "MV_250024D": {
+      "funcao": "Data em que a devolução passa a referenciar só pelo grupo DFeReferenciado",
+      "se_faltar": "pacote fiscal de dezembro de 2026 não aplicado"
+    }
+  },
+  "fontes": {
+    "cclasstrib": "Tabela oficial de cClassTrib importada na CKB (descrições: 410002 transferências entre estabelecimentos do mesmo titular; 410004 exportações de bens e serviços; 410999 operações não onerosas sem previsão de tributação)",
+    "parametros": "TOTVS, Jornada de configuração da Reforma Tributária no Protheus (https://reforma-tributaria.engpro.totvs.io/, revisada em 27/11/2026) e Espaço Legislação (atualizado em 11/12/2026)",
+    "reforma": "reforma-regras.md (pesquisa de 17/12/2026: LC 214/2025, EC 132/2023, NT 2025.002-RTC v1.61, Informe Técnico 2025.002 v1.71, atos conjuntos RFB/CGIBS, Decreto 12.955/2026, Resolução do Senado 61/2026). O que ficou sem confirmar: §15."
+  },
+  "nao_incluidos": [
+    {
+      "cfop": [
+        "922",
+        "116",
+        "117"
+      ],
+      "operacao": "Simples faturamento e entrega futura",
+      "motivo": "A pesquisa de 17/12 não cobriu a entrega futura; sem regra escrita, a k7 não aponta. Risco: tributar na remessa e no faturamento."
+    },
+    {
+      "cfop": [
+        "910"
+      ],
+      "operacao": "Brinde ou doação",
+      "motivo": "Brinde e bonificação são tributados em regra (LC 214 art. 5º); só a bonificação na própria nota (410001) e a doação sem contraprestação (410003) ficam fora. Decisão nota a nota, não por CFOP."
+    }
+  ],
+  "cst_sem_grupo_nota": "Em 2026 a nota sem o grupo IBS/CBS é autorizada (rejeição 1115 ainda sem data). Em 2027 a apuração assistida da CBS nasce dos documentos: nota sem o grupo tira o crédito do cliente (LC 214 art. 47 §1º, II; RCBS art. 46). reforma-regras.md §2.5.",
+  "cst_cclasstrib": [
+    {
+      "cst": "000",
+      "cclasstrib": "000001",
+      "descricao": "Situacoes tributadas integralmente pelo IBS e CBS",
+      "reducao_pct": 0,
+      "fundamento": "-",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200030",
+      "descricao": "Venda dos dispositivos medicos (Anexo IV)",
+      "reducao_pct": 60,
+      "fundamento": "LC 214 art. 131",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200005",
+      "descricao": "Fornecimento de dispositivos medicos para orgaos da administracao publica e entidades de saude imunes (Anexo IV)",
+      "reducao_pct": 100,
+      "fundamento": "LC 214 art. 144, II",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200004",
+      "descricao": "Fornecimento de dispositivos medicos (Anexo XII)",
+      "reducao_pct": 100,
+      "fundamento": "LC 214 art. 144, I",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200006",
+      "descricao": "Situacao de emergencia de saude publica reconhecida pelo Poder publico",
+      "reducao_pct": 100,
+      "fundamento": "LC 214 art. 144 par. 3",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200007",
+      "descricao": "Dispositivos de acessibilidade (Anexo XIII)",
+      "reducao_pct": 100,
+      "fundamento": "LC 214 art. 145, I",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200008",
+      "descricao": "Dispositivos de acessibilidade adquiridos por orgaos da administracao publica (Anexo V)",
+      "reducao_pct": 100,
+      "fundamento": "LC 214 art. 145, II",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200031",
+      "descricao": "Dispositivos de acessibilidade (Anexo V)",
+      "reducao_pct": 60,
+      "fundamento": "LC 214 art. 132",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200029",
+      "descricao": "Servicos de saude humana (Anexo III)",
+      "reducao_pct": 60,
+      "fundamento": "LC 214 art. 130",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200022",
+      "descricao": "Operacao originada fora da ZFM que destine bem material industrializado a contribuinte estabelecido na ZFM",
+      "reducao_pct": 100,
+      "ind_gTribRegular": 1,
+      "fundamento": "LC 214 art. 445",
+      "confirmado": true
+    },
+    {
+      "cst": "200",
+      "cclasstrib": "200024",
+      "descricao": "Operacao originada fora das ALC destinada a contribuinte estabelecido nas ALC",
+      "reducao_pct": 100,
+      "ind_gTribRegular": 1,
+      "fundamento": "LC 214 art. 463",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410001",
+      "descricao": "Bonificacoes que constem no documento fiscal e nao dependam de evento posterior",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 5 par. 1, I",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410002",
+      "descricao": "Transferencias entre estabelecimentos do mesmo contribuinte",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 6, II",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410003",
+      "descricao": "Doacoes e amostras gratis sem contraprestacao em beneficio do doador",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 6, VIII",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410026",
+      "descricao": "Doacao e amostras gratis com anulacao de credito",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 6 par. 2, II",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410004",
+      "descricao": "Exportacoes de bens e servicos",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 8",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410027",
+      "descricao": "Exportacao de servico ou de bem imaterial",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 80, II",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410029",
+      "descricao": "Operacoes acobertadas somente pelo ICMS",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 4",
+      "uso_em_remessas": "NAO CONFIRMADO",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410030",
+      "descricao": "Estorno de credito por perecimento, deterioracao, roubo, furto ou extravio",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 47 par. 6",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410031",
+      "descricao": "Fornecimento em periodo anterior ao inicio de vigencia de CBS e IBS",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 544, VI",
+      "confirmado": true
+    },
+    {
+      "cst": "410",
+      "cclasstrib": "410999",
+      "descricao": "Operacoes nao onerosas sem previsao de tributacao, nao especificadas anteriormente",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 4 par. 1",
+      "uso_em_remessas": "NAO CONFIRMADO",
+      "confirmado": true
+    },
+    {
+      "cst": "550",
+      "cclasstrib": "550001",
+      "descricao": "Exportacoes de bens materiais (suspensao, comercial exportadora)",
+      "reducao_pct": null,
+      "ind_gTribRegular": 1,
+      "fundamento": "LC 214 art. 82",
+      "confirmado": true
+    },
+    {
+      "cst": "550",
+      "cclasstrib": "550020",
+      "descricao": "Areas de livre comercio",
+      "reducao_pct": null,
+      "ind_gTribRegular": 1,
+      "fundamento": "LC 214 art. 461",
+      "confirmado": true
+    },
+    {
+      "cst": "811",
+      "cclasstrib": "811001",
+      "descricao": "Anulacao de credito por saidas imunes/isentas",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 51",
+      "confirmado": true
+    },
+    {
+      "cst": "811",
+      "cclasstrib": "811002",
+      "descricao": "Debitos de notas fiscais nao processadas na apuracao",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 45",
+      "confirmado": true
+    },
+    {
+      "cst": "811",
+      "cclasstrib": "811003",
+      "descricao": "Desenquadramento do Simples Nacional",
+      "reducao_pct": null,
+      "fundamento": "LC 214 art. 41",
+      "confirmado": true
+    }
+  ],
+  "ncm_reducoes_setor": [
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9018.49.1",
+      "descricao": "Brocas para odontologia",
+      "item": 65,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9018.49.20",
+      "descricao": "Limas",
+      "item": 66,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": [
+        "9018.39.99",
+        "9018.90.99"
+      ],
+      "descricao": "Outros instrumentos e aparelhos para medicina, cirurgia e odontologia, excluidas seringas e agulhas, das posicoes 9018.31 e 9018.32",
+      "item": 68,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9402.90",
+      "descricao": "Mesas de operacao e para exames, camas hospitalares e de uso clinico",
+      "item": 69,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "8419.81.10",
+      "descricao": "Autoclave",
+      "item": 73,
+      "observacao": "esterilizador 8419.20 nao consta; enquadramento da autoclave odontologica NAO CONFIRMADO",
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9018.90.95",
+      "descricao": "Grampos e clipes, seus aplicadores e extratores",
+      "item": 67,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9018.90.21",
+      "descricao": "Bisturi eletrico",
+      "item": 71,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "9018.20.10",
+      "descricao": "Fotocoagulador a laser",
+      "item": 70,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": [
+        "9021.29.00",
+        "9021.10.10",
+        "9021.10.20"
+      ],
+      "descricao": "Implantes osseointegraveis dentarios",
+      "item": 42,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "3006.40.12",
+      "descricao": "Material para obturacao dentaria, exceto cimentos",
+      "item": 51,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "3006.10",
+      "descricao": "Suturas e hemostaticos, inclusive para odontologia",
+      "item": 23,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": "4015.1",
+      "descricao": "Luvas",
+      "item": 58,
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 60,
+      "ncm": [
+        "9018.31",
+        "9018.32",
+        "9018.39.10",
+        "9018.39.2",
+        "9018.39.30",
+        "9018.39.9"
+      ],
+      "descricao": "Seringas, agulhas, cateteres, canulas, lancetas e similares",
+      "item": "59-64",
+      "confirmado": true
+    },
+    {
+      "anexo": "IV",
+      "reducao_pct": 100,
+      "condicao": "comprador administracao direta, autarquia, fundacao publica ou entidade CEBAS-SUS",
+      "cclasstrib": "200005",
+      "fundamento": "LC 214 art. 144, II",
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": [
+        "9022.13",
+        "9022.14",
+        "9022.19"
+      ],
+      "descricao": "Aparelhos de raio X, moveis, exceto 9022.19.91",
+      "item": 7,
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": [
+        "9022.21.10",
+        "9022.21.20",
+        "9022.21.90"
+      ],
+      "descricao": "Radiocobalto, gamaterapia, aparelhos de radiacoes ionizantes para usos medicos, cirurgicos, odontologicos ou veterinarios",
+      "item": "8,10,11",
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": "9022.12.00",
+      "descricao": "Tomografo computadorizado",
+      "item": 6,
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": "9021.3",
+      "descricao": "Proteses, exceto as dentarias e 9021.39.91/9021.39.99",
+      "item": 5,
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": "9018.90.99",
+      "descricao": "Aparelho de crioterapia",
+      "item": 9,
+      "confirmado": true
+    },
+    {
+      "anexo": "XII",
+      "reducao_pct": 100,
+      "ncm": "9019.20.40",
+      "descricao": "Respirador",
+      "confirmado": true
+    }
+  ],
+  "ncm_fora_dos_anexos": [
+    {
+      "ncm": "9402.10",
+      "produto": "cadeiras de dentista",
+      "tratamento": "integral 000001",
+      "confirmado": true
+    },
+    {
+      "ncm": "9018.41",
+      "produto": "motores de dentista / equipos",
+      "tratamento": "integral 000001",
+      "confirmado": true
+    },
+    {
+      "ncm": "8414",
+      "produto": "compressores",
+      "tratamento": "integral 000001",
+      "confirmado": true
+    },
+    {
+      "ncm": "8419.20",
+      "produto": "esterilizadores medico-cirurgicos",
+      "tratamento": "integral pelo texto literal; autoclave do anexo e 8419.81.10",
+      "confirmado": false
+    },
+    {
+      "ncm": null,
+      "produto": "fotopolimerizador",
+      "tratamento": "depende da NCM",
+      "confirmado": false
+    },
+    {
+      "ncm": null,
+      "produto": "mocho",
+      "tratamento": "depende da NCM",
+      "confirmado": false
+    }
+  ],
+  "zfm_alc_municipios_ibge": {
+    "ZFM": {
+      "1302603": "Manaus",
+      "1301902": "Itacoatiara",
+      "1303569": "Rio Preto da Eva"
+    },
+    "ALC": {
+      "1304062": "Tabatinga",
+      "1100106": "Guajara-Mirim",
+      "1400100": "Boa Vista",
+      "1400159": "Bonfim",
+      "1600303": "Macapa",
+      "1600600": "Santana",
+      "1200104": "Brasileia",
+      "1200252": "Epitaciolandia",
+      "1200203": "Cruzeiro do Sul"
+    },
+    "fundamento": "NT 2025.002-RTC v1.61 regra UB66a-20; LC 214 arts. 441-465",
+    "confirmado": true
+  },
+  "datas_marco": [
+    {
+      "data": "2026-01-01",
+      "evento": "campos IBS/CBS com valor juridico; aliquotas de teste",
+      "confirmado": true
+    },
+    {
+      "data": "2026-08-01",
+      "evento": "fim da dispensa de penalidade do AC 1/2025 art. 3",
+      "tipo": "calculo",
+      "confirmado": false
+    },
+    {
+      "data": "2026-08-03",
+      "evento": "obrigatoriedade IBS/CBS em NF-e/NFC-e e CT-e (AC 4)",
+      "confirmado": true
+    },
+    {
+      "data": "2026-12-14",
+      "evento": "novo schema NT v1.60; AC 12 publicado e vigente",
+      "confirmado": true
+    },
+    {
+      "data": "2026-12-31",
+      "evento": "prazo de correcao para enquadramento no PNCT 2026 (AC 5)",
+      "confirmado": true
+    },
+    {
+      "data": "2027-01-01",
+      "evento": "CBS plena; PIS/Cofins extintos; IPI zero exceto ZFM; IS; IBS 0,05+0,05; Duimp; PNCT 2027",
+      "confirmado": true
+    },
+    {
+      "data": "2027-03-22",
+      "evento": "39 regras novas da NT em producao (homologacao 2027-02-22)",
+      "confirmado": true
+    },
+    {
+      "data": "2027-04-26",
+      "evento": "21 regras em producao, inclusive compras governamentais e credito presumido (homologacao 2027-03-29)",
+      "confirmado": true
+    },
+    {
+      "data": null,
+      "evento": "rejeicao 1115 (UB12-10) em producao",
+      "confirmado": false
+    },
+    {
+      "data": null,
+      "evento": "inicio do split payment",
+      "confirmado": false
+    },
+    {
+      "data": "2028-01-01",
+      "evento": "prazo de 24h para cancelamento de NF-e (AC 12 art. 208)",
+      "confirmado": true
+    },
+    {
+      "data": "2033-01-01",
+      "evento": "extincao do ICMS/ISS; pedido do saldo credor de ICMS em ate 5 anos",
+      "confirmado": true
+    }
+  ],
+  "prazos": {
+    "exportacao_comprovacao_dias": {
+      "valor": 180,
+      "fundamento": "LC 214 art. 81-A par. 1",
+      "confirmado": true
+    },
+    "zfm_alc_internamento_dias": {
+      "valor": 120,
+      "prorrogavel_ate": 210,
+      "fundamento": "Decreto 12.955 art. 529 par. 6 e 7",
+      "confirmado": true
+    },
+    "cbs_pagamento": {
+      "valor": "ultimo dia util do mes seguinte",
+      "fundamento": "Decreto 12.955 art. 45",
+      "confirmado": true
+    },
+    "apuracao_assistida_dia": {
+      "valor": 15,
+      "com_DeRE": 20,
+      "fundamento": "Decreto 12.955 art. 46",
+      "confirmado": true
+    }
+  },
+  "compras_gov_ibs_2027_2028": {
+    "1_Uniao": {
+      "pIBSUF": 0,
+      "pIBSMun": 0
+    },
+    "2_Estado": {
+      "pIBSMun": 0,
+      "pIBSUF": "soma IBS UF + Mun"
+    },
+    "3_DF": {
+      "pIBSMun": 0,
+      "pIBSUF": "soma IBS UF + Mun"
+    },
+    "4_Municipio": {
+      "pIBSUF": 0,
+      "pIBSMun": "soma IBS UF + Mun"
+    },
+    "fundamento": "NT 2025.002-RTC v1.61 regras BB02-10, UB18-20, UB37-20; LC 214 arts. 372, 473",
+    "producao_regras": "2027-04-26",
+    "confirmado": true
+  },
+  "imposto_seletivo_afeta_setor": {
+    "valor": false,
+    "fundamento": "LC 214 art. 409 e Anexo XVII; MP 1.399/2026",
+    "confirmado": true
+  },
+  "ipi_2027": {
+    "regra": "zero, exceto produtos com industrializacao incentivada na ZFM",
+    "fundamento": "EC 132 ADCT art. 126, III, a; LC 214 art. 454",
+    "lista_definitiva": null,
+    "ncm_setor_nas_listas_preliminares": false,
+    "confirmado_regra": true,
+    "confirmado_lista": false
+  },
+  "nfce_vedada": {
+    "destinos": [
+      "administracao publica direta ou indireta, inclusive empresa publica e sociedade de economia mista",
+      "outra UF",
+      "exterior"
+    ],
+    "fundamento": "AC RFB/CGIBS 12/2026 art. 17 par. 2",
+    "confirmado": true
+  },
+  "pis_cofins_extintos_desde": {
+    "data": "2027-01-01",
+    "fundamento": "EC 132 ADCT art. 126, II; LC 214 art. 542",
+    "confirmado": true
+  },
+  "difal_icms": {
+    "vigente_ate": "2032-12-31",
+    "mudanca_2027": "nenhuma encontrada",
+    "calculo_2029_2032": null,
+    "confirmado_vigencia": true,
+    "confirmado_calculo": false
+  },
+  "versoes": {
+    "nt_rtc": {
+      "id": "NT 2025.002-RTC",
+      "versao": "1.61",
+      "data": "2026-12-09",
+      "confirmado": true
+    },
+    "tabela_cclasstrib": {
+      "id": "Informe Tecnico 2025.002",
+      "versao": "1.71",
+      "data": "2026-10-30",
+      "aba": "cClass 2026-09-01",
+      "confirmado": true
+    },
+    "aprovacao_nt_v1_61_por_atc": {
+      "confirmado": false
+    }
+  }
+}

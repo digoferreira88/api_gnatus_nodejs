@@ -334,6 +334,7 @@ const CRON_PIX_CONCILIAR = process.env.CRON_PIX_CONCILIAR || '*/2 * * * *';
 // Universidade · RH — espelho de cargos/colaboradores do Protheus + requisitos de treinamento.
 // A VPS roda em UTC: '30 9 * * *' = 06:30 de Brasília (antes do expediente). Desliga com UNI_SYNC_ATIVO=0.
 const CRON_UNI_SYNC = process.env.CRON_UNI_SYNC || '30 9 * * *';
+const CRON_VALIDADOR_FISCAL = '30 9 * * *';  // 06:30 de Brasília (a VPS roda em UTC)
 
 // (Transmite REMOVIDO em 28/07/2026: o SEFAZ DF-e passou a ser a fonte da Visão 3
 //  do Painel Fiscal, então o adapter, a tela e o token de sessão foram retirados.
@@ -699,6 +700,19 @@ function start(app) {
     console.log(`[scheduler] universidade-sync agendado: cron "${CRON_UNI_SYNC}"`);
   } else {
     console.log('[scheduler] universidade-sync: UNI_SYNC_ATIVO=0 — não agendado');
+  }
+
+  // Fiscal — carga diária do Validador da Reforma (só leitura no ERP).
+  if (jobs.validadorFiscal) jobs.validadorFiscal.cancel();
+  if (String(process.env.VALIDADOR_FISCAL_ATIVO || '1') !== '0') {
+    jobs.validadorFiscal = schedule.scheduleJob(CRON_VALIDADOR_FISCAL, async () => {
+      const r = await require('./validadorFiscal').iniciarCarga(app, { origem: 'agendado' }).fim;
+      if (r.ok) console.log('[scheduler] validador-fiscal: carga concluída');
+      else console.error('[scheduler] validador-fiscal falhou:', r.erro);
+    });
+    console.log(`[scheduler] validador-fiscal agendado: cron "${CRON_VALIDADOR_FISCAL}"`);
+  } else {
+    console.log('[scheduler] validador-fiscal: VALIDADOR_FISCAL_ATIVO=0 — não agendado');
   }
 }
 
