@@ -1366,35 +1366,45 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 - Cache + log de toda consulta em `tab_credito_consulta_externa` (auditoria/custo/LGPD). Blend de score: `interno × (1−peso) + externo × peso`. Usado pela **Análise de Crédito** (§3.16)
 - ⚠️ **Faro em produção pendente**: `services/bureau/faro.js` pronto, mas falta publicar o workflow real (serasa/bigdatacorp) + exemplo de `output_data` p/ o normalizador. Doc `docs/pendencia-faro-workflow-producao.md`. **Quod** é a fonte estável
 
-### 4.24 Shopify — pedidos das lojas B2B e B2C → Protheus (SZ6010)
-- **Ciclo**: [services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), uma rodada por loja: lê os pedidos alterados nos últimos dias (7, ou mais se a integração ficou parada; até 60, que é o que a loja mostra ao app) → registra os novos em `tab_shopify_pedido` (chave `loja` + `order_number`, migration 159) → reavalia os pendentes → (B2C) cadastra cliente novo pelo REST `/Cliente/incluir` do Diego → envia os aprovados à staging `MURO.dbo.SZ6010` → confere o `Z6_NUM` devolvido → e-mail de alertas.
-- **Faixa na staging**: `Z6_IDPORTAL` = 500000 + nº do pedido (B2B) e 700000 + nº (B2C).
+### 4.24 Shopify — pedidos das lojas B2B e B2C → Protheus
+- **Ciclo**: [services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), uma rodada por loja: lê os pedidos alterados nos últimos dias (7, ou mais se a integração ficou parada; até 60, que é o que a loja mostra ao app) → registra os novos em `tab_shopify_pedido` (chave `loja` + `order_number`, migration 159) → reavalia os pendentes → envia os aprovados → confere a SZ6010 (B2B) → e-mail de alertas.
+- **Cada loja tem o seu caminho até o Protheus:**
+
+| | B2B | B2C |
+|---|---|---|
+| Rota | Staging `MURO.dbo.SZ6010`, lida por uma rotina do Protheus | REST `PedidoVenda/incluir`, o mesmo do CIOSP ([services/shopifyPedidoVenda.js](services/shopifyPedidoVenda.js)) |
+| Identificador (`C5_IDPORTA`) | 500000 + nº do pedido | 800000 + nº do pedido (700000 é do CIOSP) |
+| Nº do pedido | Volta em `Z6_NUM`, 15 a 40 min depois | Volta na mesma chamada |
+| Cliente novo | Bloqueia: os clientes vêm do Protheus | Cadastrado junto com o pedido. Se faltar algum dado, o pedido fica em `aguardando_cadastro` e o motivo diz qual |
+| TES | A rotina define | A intranet manda por item ([services/shopifyTes.js](services/shopifyTes.js), matriz do Fiscal). Sem regra, o pedido bloqueia |
+| Pix | Condição 000 | Condição 001. A 000 dá 5% de desconto no Protheus, e o preço da loja já vem com o desconto |
 - **Variáveis do `.env`** (todas opcionais; padrão = desligado e simulando):
 
 | Variável | Efeito |
 |---|---|
 | `SHOPIFY_B2C_SHOP`, `SHOPIFY_B2C_CLIENT_ID`, `SHOPIFY_B2C_CLIENT_SECRET` | Credencial do app "Integração B2C" na loja B2C (a B2B usa `SHOPIFY_SHOP/CLIENT_ID/CLIENT_SECRET`) |
 | `SHOPIFY_PEDIDOS_ATIVO` / `SHOPIFY_B2C_PEDIDOS_ATIVO` | `1` liga a rodada automática da loja |
-| `SHOPIFY_PEDIDOS_SIMULAR` / `SHOPIFY_B2C_PEDIDOS_SIMULAR` | `0` grava de verdade na SZ6010 (padrão: só simula) |
+| `SHOPIFY_PEDIDOS_SIMULAR` / `SHOPIFY_B2C_PEDIDOS_SIMULAR` | `0` grava de verdade no Protheus (padrão: só simula) |
+| `SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP` | `1` = na simulação, a intranet também chama o `PedidoVenda/incluir` com `simular = true`: o Protheus confere o pedido e não grava |
+| `SHOPIFY_B2C_TIPO_GNATUS`, `SHOPIFY_B2C_VENDEDOR`, `SHOPIFY_B2C_TRANSPORTADORA` | Tipo do pedido (tabela Z1 da SX5), vendedor e transportadora de todo pedido da B2C. Sem os três, os pedidos ficam bloqueados |
 | `SHOPIFY_PEDIDOS_CORTE` / `SHOPIFY_B2C_PEDIDOS_CORTE` | Primeiro pedido a integrar; os anteriores ficam ignorados. Sem ele a loja não roda |
-| `SHOPIFY_B2C_CADASTRO_ATIVO` | `1` chama o REST de cliente do Protheus; sem ele o pedido de cliente novo fica na fila de cadastro |
-| `SHOPIFY_B2C_TABELA_PRECO` | Tabela de preço gravada na staging para a B2C (vazio = a rotina usa a do cliente) |
-| `PROTHEUS_API_PATH_CLIENTE`, `PROTHEUS_CLIENTE_TIMEOUT_MS` | Caminho (padrão `/Cliente/incluir`) e timeout (padrão 60000) do REST de cliente |
 | `SHOPIFY_PEDIDOS_ALERTA_EMAILS` | Destinatários dos alertas (vírgula). ⚠️ Deixar vazio no ambiente local: o e-mail sai de verdade |
 | `CRON_SHOPIFY_PEDIDOS` | Sobrescreve o cron (padrão `*/10 6-22 * * *`) |
 
 - A rodada manual pela tela roda mesmo com a loja desligada, mas sempre em simulação.
-- **Antes de gravar na SZ6010** o pedido é relido na loja. Aprovado pelo pagamento só vai se o pagamento continuar confirmado; aprovado pelo Financeiro só vai se for o mesmo pedido que foi aprovado (coluna `aprovado_foto`). Se mudou, volta para a fila com o motivo. As linhas entram num comando só e `linhas_enviadas` guarda quantas foram: o pedido só é confirmado com todas numeradas.
+- **Antes de enviar** o pedido é relido na loja. Aprovado pelo pagamento só vai se o pagamento continuar confirmado; aprovado pelo Financeiro só vai se for o mesmo pedido que foi aprovado (coluna `aprovado_foto`). Se mudou, volta para a fila com o motivo. Na B2B as linhas entram num comando só e `linhas_enviadas` guarda quantas foram: o pedido só é confirmado com todas numeradas.
+- **Envio da B2C sem resposta** (timeout, erro 500, API reiniciada no meio): o pedido pode ter sido criado. As colunas `envio_em` e `envio_resultado` (migration 160) guardam a tentativa. Por 15 minutos nada é reenviado, nem pelo botão; depois a intranet procura o `C5_IDPORTA` na SC5 e adota o número, ou manda de novo com o mesmo identificador. Pedido recusado pelo Protheus é tentado de hora em hora; a rodada manual tenta na hora.
+- **Dados do cliente novo** vêm do cadastro da loja (metafields `gnatus.*` gravados pelo app Força de Vendas): gênero, data de nascimento, bairro, CRO. A cidade precisa existir na tabela CC2 do Protheus, e o CEP de entrega precisa ser o do cadastro.
 - **Só a Getnet confirma pagamento sozinha.** Pago pelo "Marcar como pago" do painel da Shopify vai para a análise (perm 8006). Compra feita no checkout do site da B2C fica bloqueada até o Financeiro definir as condições.
-- **Alertas** ([services/shopifyPedidoAlertas.js](services/shopifyPedidoAlertas.js)): 2 h sem número do Protheus, pedido que entrou pela metade, pedido parado há 4 h úteis, cancelado ou reembolsado depois de ir ao ERP, e três rodadas automáticas seguidas com erro.
+- **Alertas** ([services/shopifyPedidoAlertas.js](services/shopifyPedidoAlertas.js)): 2 h sem número do Protheus, pedido que entrou pela metade, total diferente no Protheus, pedido parado há 4 h úteis, cancelado ou reembolsado depois de ir ao ERP, e três rodadas automáticas seguidas com erro.
 
 **Para ligar uma loja de verdade:**
-1. Migrations 125, 126 e 159 aplicadas no banco, credencial da loja e `SHOPIFY_PEDIDOS_ALERTA_EMAILS` no `.env`.
-2. `..._CORTE` = próximo pedido da loja, `..._ATIVO=1` e `..._SIMULAR` sem definir. Acompanhar uns dias na tela o que seria gravado.
+1. Migrations 125, 126, 159 e 160 aplicadas no banco, credencial da loja e `SHOPIFY_PEDIDOS_ALERTA_EMAILS` no `.env`. Na B2C, também o tipo, o vendedor e a transportadora, e o `PedidoVenda/incluir` publicado no REST de produção (8081).
+2. `..._CORTE` = próximo pedido da loja, `..._ATIVO=1` e `..._SIMULAR` sem definir. Na B2C, `SHOPIFY_B2C_PEDIDOS_SIMULAR_ERP=1` para o Protheus conferir cada pedido. Acompanhar uns dias na tela o que seria gravado.
 3. ⚠️ **Antes de pôr `..._SIMULAR=0`, subir o `..._CORTE` para o próximo pedido.** Os pedidos aprovados durante a simulação continuam aprovados: com o corte antigo, todos iriam para o Protheus de uma vez, inclusive os que alguém já tenha digitado à mão. Com o corte novo, eles saem da fila como "anterior à integração". Os que estiverem em análise de crédito não podem mais ser aprovados: reprovar.
-4. `pm2 restart api --update-env` e acompanhar o primeiro pedido até o número do Protheus (15 a 40 min), conferindo itens, preço, frete e condição no ERP.
+4. `pm2 restart api --update-env` e acompanhar o primeiro pedido até o número do Protheus (na B2B, 15 a 40 min), conferindo itens, preço, frete e condição no ERP.
 
-Para parar: `..._ATIVO=0` e reiniciar. O que já está na SZ6010 continua sendo processado pelo Protheus.
+Para parar: `..._ATIVO=0` e reiniciar. Na B2B, o que já está na SZ6010 continua sendo processado pelo Protheus.
 
 ---
 
@@ -1409,7 +1419,7 @@ Para parar: `..._ATIVO=0` e reiniciar. O que já está na SZ6010 continua sendo 
 | `0 3 * * *` | 03:00 todo dia | `estoque-snapshot` | Refaz o snapshot do mês corrente em `tab_estoque_snapshot_mensal` + atualiza `tab_estoque_produto_meta` (lead time / unidade). Bootstrap inicial (12 meses) precisa ser manual: `node scripts/rodar-snapshot-estoque.js 12` |
 | `30 9 * * *` (UTC) | 06:30 de Brasília | `universidade-sync` | Espelho de cargos (SQ3) e colaboradores (SRA010) do Protheus + recálculo dos requisitos de treinamento ([services/universidadeRh.js](services/universidadeRh.js), §3.11.1). Só leitura no ERP. Desliga com `UNI_SYNC_ATIVO=0`; botão "Sincronizar com o Protheus" faz o mesmo na hora. Log em `tab_uni_sync_log` |
 | `0 7-20 * * 1-5` | de hora em hora, 07h-20h seg-sex | `op-pipefy` | Sincroniza OPs do Protheus (`MURO.dbo.PIPEFYOP`) → cards no Pipefy ([services/pipefyOp.js](services/pipefyOp.js), §4.14). Só roda se `PIPEFY_TOKEN` no `.env`; log em `tab_op_pipefy_log`. Cadência enxuta p/ não estourar a cota de API (era 15min). ⚠️ máquina local que rodava isso deve ficar DESLIGADA |
-| `*/10 6-22 * * *` (America/Sao_Paulo) | de 10 em 10 min, 06h-22h todo dia | `shopify-pedidos` | Pedidos das lojas Shopify B2B e B2C → staging SZ6010 ([services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), §4.24). Roda só a loja com `SHOPIFY_PEDIDOS_ATIVO=1` / `SHOPIFY_B2C_PEDIDOS_ATIVO=1`; desligada, fica em silêncio |
+| `*/10 6-22 * * *` (America/Sao_Paulo) | de 10 em 10 min, 06h-22h todo dia | `shopify-pedidos` | Pedidos das lojas Shopify B2B e B2C → Protheus ([services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), §4.24). Roda só a loja com `SHOPIFY_PEDIDOS_ATIVO=1` / `SHOPIFY_B2C_PEDIDOS_ATIVO=1`; desligada, fica em silêncio |
 
 > O job `transmite-token` (alerta por E-MAIL de expiração, a cada 3h) foi **REMOVIDO em 07/2026** a pedido do usuário — o status do token agora é **só visual**: badge no topo do Painel Fiscal (verde OK / âmbar ≤12h / vermelho expirado, clicável p/ a tela de renovação). A coluna `tab_transmite_config.alertado_em` ficou sem uso.
 

@@ -335,8 +335,15 @@ async function confirmarB2C(Pg, loja, linha, r, { esperado = null, origem }) {
   await gravarTag(Pg, loja, n, linha.shopify_id, r.pedido, origem);
 }
 
-const falhaDoErp = (r, prefixo = '') =>
-  Object.assign(new Error(prefixo + (r.mensagem || `o Protheus respondeu "${r.resultado}"`)), { semServico: r.semServico });
+// As mensagens do CIOSP falam com quem clicou em "Tentar de novo"; aqui quem tenta é o ciclo.
+function falhaDoErp(r, { simular = false } = {}) {
+  let msg = r.mensagem || `o Protheus respondeu "${r.resultado}"`;
+  if (r.resultado === 'incerto' && !r.pedido) {
+    msg = 'sem resposta do Protheus' + (simular ? ''
+      : `: o pedido pode ter sido criado. A intranet confere lá depois de ${MINUTOS_INCERTO} minutos, antes de mandar de novo`);
+  } else if (r.resultado === 'sem_licenca') msg = 'Protheus sem licença disponível: a próxima rodada tenta de novo';
+  return Object.assign(new Error((simular ? 'simulação: ' : '') + msg), { semServico: r.semServico });
+}
 
 // Devolve false quando outra rodada já está mandando este pedido.
 async function enviarB2C({ Pg, Protheus }, loja, linha, m, origem) {
@@ -421,7 +428,7 @@ async function enviarAprovados({ Pg, Protheus }, loja, { limite = 20, origem = '
 
       if (simular) {
         const noErp = b2c && simularErp ? await PedidoVenda.enviar({ Protheus }, m.payload, { simular: true }) : null;
-        if (noErp && !['criado', 'ja_existia'].includes(noErp.resultado)) throw falhaDoErp(noErp, 'simulação: ');
+        if (noErp && !['criado', 'ja_existia'].includes(noErp.resultado)) throw falhaDoErp(noErp, { simular: true });
         await Pg.connectAndQuery(
           `UPDATE tab_shopify_pedido SET simulado_em = NOW(), erro = NULL, atualizado_em = NOW()
             WHERE loja = @loja AND order_number = @n`, { loja, n });

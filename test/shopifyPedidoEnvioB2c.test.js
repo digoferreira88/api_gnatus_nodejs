@@ -80,7 +80,7 @@ test('sem resposta: não tenta de novo antes de 15 minutos, nem pelo botão', as
   const c = cena(t, { responder: semResposta });
   const r = await c.enviar();
   assert.deepEqual([r.enviados, r.erros, c.linha().status, c.linha().envio_resultado], [0, 1, 'aprovado', 'incerto']);
-  assert.ok(c.linha().erro);
+  assert.equal(c.linha().erro, 'sem resposta do Protheus: o pedido pode ter sido criado. A intranet confere lá depois de 15 minutos, antes de mandar de novo');
   await c.enviar();
   await c.enviar({ manual: true });
   assert.equal(c.corpos.length, 1);
@@ -189,6 +189,13 @@ test('simulação no Protheus, quando ligada: manda simular = true e guarda a re
   assert.deepEqual([c.corpos.length, c.corpos[0].simular], [1, true]);
   assert.deepEqual([c.linha().status, c.linha().envio_resultado], ['aprovado', null]);
   assert.match(c.Pg.logs.find((l) => l.acao === 'simulado').detalhe, /o Protheus aceitou/);
+});
+
+test('simulação sem resposta não fala em pedido criado: nada foi gravado', async (t) => {
+  const c = cena(t, { responder: semResposta });
+  await c.enviar({ simular: true, simularErp: true });
+  assert.equal(c.linha().erro, 'simulação: sem resposta do Protheus');
+  assert.equal(c.linha().envio_resultado, null);
 });
 
 test('simulação recusada pelo Protheus mostra o motivo e é repetida', async (t) => {
