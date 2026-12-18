@@ -266,6 +266,12 @@ const CRON_PIPEFY_CLIENTES = process.env.CRON_PIPEFY_CLIENTES || '0 8,13 * * 1-5
 // não muda mais rápido que isso, e cada ciclo é limitado por SHOPIFY_TETO_CICLO/_DIA.
 const CRON_SHOPIFY_PRODUTOS = '25 7-20 * * 1-5';  // :25, 07h-20h, seg-sex
 
+// Pedidos das lojas Shopify (B2B e B2C) -> staging SZ6010. Cada loja tem seu gate:
+// SHOPIFY_PEDIDOS_ATIVO / SHOPIFY_B2C_PEDIDOS_ATIVO (padrão desligado), mais SIMULAR e
+// CORTE (ver services/shopifyPedidoCiclo.js). De 10 em 10 min, 06h-22h, todo dia: a loja
+// vende no fim de semana e o pedido pago não deve esperar segunda.
+const CRON_SHOPIFY_PEDIDOS = process.env.CRON_SHOPIFY_PEDIDOS || '*/10 6-22 * * *';
+
 // Entrega × Datafrete (Garantia + pipe 304879138): entrega confirmada -> card p/
 // CONCLUÍDO. Cada pipe tem seu gate no .env (ver services/pipefyGarantia.js);
 // dormente sem ele (+ PIPEFY_TOKEN e DATAFRETE_SERVICES_KEY). De hora em hora
@@ -438,6 +444,25 @@ function start(app) {
     }
   });
   console.log(`[scheduler] shopify-produtos agendado: cron "${CRON_SHOPIFY_PRODUTOS}"`);
+
+  // Pedidos Shopify -> SZ6010, uma rodada por loja ligada. Desligada: silêncio.
+  if (jobs.shopifyPedidos) jobs.shopifyPedidos.cancel();
+  jobs.shopifyPedidos = schedule.scheduleJob({ rule: CRON_SHOPIFY_PEDIDOS, tz: 'America/Sao_Paulo' }, async () => {
+    const Ciclo = require('./shopifyPedidoCiclo');
+    for (const loja of require('./shopifyApi').LOJAS) {
+      try {
+        if (!Ciclo.config(loja).ativo) continue;
+        const r = await Ciclo.rodar(app.services, loja);
+        if (r.pulado) console.log(`[scheduler] shopify-pedidos ${loja}: ${r.pulado}`);
+        else if (r.novos.length || r.erros.length || r.envio?.enviados) {
+          console.log(`[scheduler] shopify-pedidos ${loja}:`, JSON.stringify({ novos: r.novos.length, erros: r.erros, envio: r.envio, simular: r.simular }));
+        }
+      } catch (err) {
+        console.error(`[scheduler] erro no shopify-pedidos ${loja}:`, err.message);
+      }
+    }
+  });
+  console.log(`[scheduler] shopify-pedidos agendado: cron "${CRON_SHOPIFY_PEDIDOS}" (America/Sao_Paulo)`);
 
   // Garantia × Datafrete (entrega -> CONCLUÍDO). Dormente sem os gates do .env.
   if (jobs.garantiaEntrega) jobs.garantiaEntrega.cancel();

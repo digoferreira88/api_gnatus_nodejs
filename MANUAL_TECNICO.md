@@ -1366,6 +1366,25 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 - Cache + log de toda consulta em `tab_credito_consulta_externa` (auditoria/custo/LGPD). Blend de score: `interno × (1−peso) + externo × peso`. Usado pela **Análise de Crédito** (§3.16)
 - ⚠️ **Faro em produção pendente**: `services/bureau/faro.js` pronto, mas falta publicar o workflow real (serasa/bigdatacorp) + exemplo de `output_data` p/ o normalizador. Doc `docs/pendencia-faro-workflow-producao.md`. **Quod** é a fonte estável
 
+### 4.24 Shopify — pedidos das lojas B2B e B2C → Protheus (SZ6010)
+- **Ciclo**: [services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), uma rodada por loja: lê os pedidos dos últimos 7 dias → registra os novos em `tab_shopify_pedido` (chave `loja` + `order_number`, migration 158) → reavalia os pendentes → (B2C) cadastra cliente novo pelo REST `/Cliente/incluir` do Diego → envia os aprovados à staging `MURO.dbo.SZ6010` → confere o `Z6_NUM` devolvido → e-mail de alertas.
+- **Faixa na staging**: `Z6_IDPORTAL` = 500000 + nº do pedido (B2B) e 700000 + nº (B2C).
+- **Variáveis do `.env`** (todas opcionais; padrão = desligado e simulando):
+
+| Variável | Efeito |
+|---|---|
+| `SHOPIFY_B2C_SHOP`, `SHOPIFY_B2C_CLIENT_ID`, `SHOPIFY_B2C_CLIENT_SECRET` | Credencial do app "Integração B2C" na loja B2C (a B2B usa `SHOPIFY_SHOP/CLIENT_ID/CLIENT_SECRET`) |
+| `SHOPIFY_PEDIDOS_ATIVO` / `SHOPIFY_B2C_PEDIDOS_ATIVO` | `1` liga a rodada automática da loja |
+| `SHOPIFY_PEDIDOS_SIMULAR` / `SHOPIFY_B2C_PEDIDOS_SIMULAR` | `0` grava de verdade na SZ6010 (padrão: só simula) |
+| `SHOPIFY_PEDIDOS_CORTE` / `SHOPIFY_B2C_PEDIDOS_CORTE` | Primeiro pedido a integrar; os anteriores ficam ignorados. Sem ele a loja não roda |
+| `SHOPIFY_B2C_CADASTRO_ATIVO` | `1` chama o REST de cliente do Protheus; sem ele o pedido de cliente novo fica na fila de cadastro |
+| `SHOPIFY_B2C_TABELA_PRECO` | Tabela de preço gravada na staging para a B2C (vazio = a rotina usa a do cliente) |
+| `PROTHEUS_API_PATH_CLIENTE`, `PROTHEUS_CLIENTE_TIMEOUT_MS` | Caminho (padrão `/Cliente/incluir`) e timeout (padrão 60000) do REST de cliente |
+| `SHOPIFY_PEDIDOS_ALERTA_EMAILS` | Destinatários dos alertas (vírgula). ⚠️ Deixar vazio no ambiente local: o e-mail sai de verdade |
+| `CRON_SHOPIFY_PEDIDOS` | Sobrescreve o cron (padrão `*/10 6-22 * * *`) |
+
+- A rodada manual pela tela roda mesmo com a loja desligada, mas sempre em simulação.
+
 ---
 
 ## 4½. Crons (scheduler)
@@ -1379,6 +1398,7 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 | `0 3 * * *` | 03:00 todo dia | `estoque-snapshot` | Refaz o snapshot do mês corrente em `tab_estoque_snapshot_mensal` + atualiza `tab_estoque_produto_meta` (lead time / unidade). Bootstrap inicial (12 meses) precisa ser manual: `node scripts/rodar-snapshot-estoque.js 12` |
 | `30 9 * * *` (UTC) | 06:30 de Brasília | `universidade-sync` | Espelho de cargos (SQ3) e colaboradores (SRA010) do Protheus + recálculo dos requisitos de treinamento ([services/universidadeRh.js](services/universidadeRh.js), §3.11.1). Só leitura no ERP. Desliga com `UNI_SYNC_ATIVO=0`; botão "Sincronizar com o Protheus" faz o mesmo na hora. Log em `tab_uni_sync_log` |
 | `0 7-20 * * 1-5` | de hora em hora, 07h-20h seg-sex | `op-pipefy` | Sincroniza OPs do Protheus (`MURO.dbo.PIPEFYOP`) → cards no Pipefy ([services/pipefyOp.js](services/pipefyOp.js), §4.14). Só roda se `PIPEFY_TOKEN` no `.env`; log em `tab_op_pipefy_log`. Cadência enxuta p/ não estourar a cota de API (era 15min). ⚠️ máquina local que rodava isso deve ficar DESLIGADA |
+| `*/10 6-22 * * *` (America/Sao_Paulo) | de 10 em 10 min, 06h-22h todo dia | `shopify-pedidos` | Pedidos das lojas Shopify B2B e B2C → staging SZ6010 ([services/shopifyPedidoCiclo.js](services/shopifyPedidoCiclo.js), §4.24). Roda só a loja com `SHOPIFY_PEDIDOS_ATIVO=1` / `SHOPIFY_B2C_PEDIDOS_ATIVO=1`; desligada, fica em silêncio |
 
 > O job `transmite-token` (alerta por E-MAIL de expiração, a cada 3h) foi **REMOVIDO em 07/2026** a pedido do usuário — o status do token agora é **só visual**: badge no topo do Painel Fiscal (verde OK / âmbar ≤12h / vermelho expirado, clicável p/ a tela de renovação). A coluna `tab_transmite_config.alertado_em` ficou sem uso.
 
