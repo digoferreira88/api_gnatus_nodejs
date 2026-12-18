@@ -64,4 +64,37 @@ function resolver(gateway, valor) {
   };
 }
 
-module.exports = { resolver, ehBoleto, TABELA };
+// ---------------------------------------------------------------------------
+// PEDIDO DO APP Força de Vendas: a forma vem estruturada no atributo _pagamento_erp
+// (tipo, origem, parcelas, valor e juros de cada parte), não do gateway, que é "manual".
+//
+// O número de parcelas vem explícito, então não há faixa de valor. As condições são as
+// mesmas da tabela de 30/09 (400 = 1x, 401 = 2x … 407 = 8x; 000 = à vista), só para o
+// que ela já cobre: Pix à vista, cartão até 8x, boleto até 5x. Financiamento, boleto
+// acima de 5x, pagamento em partes e juros do cliente ficam sem de-para até o
+// Financeiro responder (Q2 do desenho): o pedido para com o motivo, não adivinhamos.
+const TABELA_APP = [
+  { tipo: 'pix', de: 1, ate: 1, forma: '2', cond: () => '000' },
+  { tipo: 'cartao', de: 1, ate: 8, forma: '3', cond: (n) => String(399 + n) },
+  { tipo: 'boleto', de: 1, ate: 5, forma: '4', cond: (n) => String(399 + n) }
+];
+
+function resolverApp(pagamentoErp) {
+  const partes = (pagamentoErp && pagamentoErp.partes) || [];
+  const exigeCredito = partes.some((p) => p.tipo === 'boleto' || p.tipo === 'financiamento' || p.origem === 'manual');
+  if (partes.length !== 1) {
+    return { ok: false, exigeCredito, motivo: `pagamento em ${partes.length} partes: o pedido do ERP aceita uma condição só (Q2, Financeiro)` };
+  }
+  const p = partes[0];
+  if (Number(p.juros) > 0) {
+    return { ok: false, exigeCredito, motivo: 'pagamento com juros do cliente sem regra no ERP (Q2, Financeiro)' };
+  }
+  const n = Number(p.parcelas) || 1;
+  const linha = TABELA_APP.find((t) => t.tipo === p.tipo && n >= t.de && n <= t.ate);
+  if (!linha) {
+    return { ok: false, exigeCredito, motivo: `forma "${p.nome || p.tipo}" em ${n}x sem de-para no ERP (Q2, Financeiro)` };
+  }
+  return { ok: true, cond: linha.cond(n), forma: linha.forma, parcelas: n, desconto: 0, exigeCredito };
+}
+
+module.exports = { resolver, resolverApp, ehBoleto, TABELA, TABELA_APP };

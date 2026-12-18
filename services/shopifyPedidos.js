@@ -3,86 +3,110 @@
 // NÃO grava nada: monta, valida e explica. Quem grava é o
 // services/protheusPedidoStaging.js, e só depois da liberação.
 //
-// Regra de liberação (decisão do usuário 30/09):
-//   - BOLETO  -> análise de crédito por um administrador antes de ir ao ERP
-//   - PIX/CARTÃO -> callback da Getnet confirma o pagamento e segue automático
+// Duas lojas (17/12/2026): B2B (`portal-gnatus`) e B2C (`ri01cu-za`). As decisões
+// (documento, pagamento do app, destino, itens, cadastro) são puras e moram em
+// services/shopifyPedidoRegras.js; aqui só se busca na loja e se consulta o Protheus.
 //
-// Onde mora cada dado no pedido (medido no pedido real #1088, não presumido):
-//   CNPJ      -> `customAttributes.additional_cpf_cnpj` (campo do CHECKOUT).
-//                O `purchasingEntity.location.taxRegistrationId` do cadastro B2B veio
-//                NULL, então ele é só reserva.
-//   frete     -> `shippingLines[].source = "DATAFRETE"`, com o valor já calculado
-//   endereço  -> os `customAttributes.additional_info_*` trazem bairro, número e
-//                complemento SEPARADOS; o endereço padrão do Shopify não separa e o
-//                Protheus precisa disso
-//   pagamento -> `paymentGatewayNames[0]` + valor do pedido, via shopifyPagamento
+// Onde mora cada dado no pedido (medido, não presumido):
+//   documento -> ver Regras.extrairDocumento (checkout B2B, campo fiscal, metafield
+//                gnatus.cpf do Customer, taxRegistrationId da empresa)
+//   frete     -> `shippingLines[].source = "DATAFRETE"` na B2B, com o valor calculado
+//   endereço  -> na B2B os `customAttributes.additional_info_*` trazem bairro, número e
+//                complemento separados; senão, o shippingAddress
+//   pagamento -> app: atributo `_pagamento_erp`; checkout: `paymentGatewayNames[0]` +
+//                valor do pedido, via shopifyPagamento
 
 const Api = require('./shopifyApi');
 const Pagamento = require('./shopifyPagamento');
 const Staging = require('./protheusPedidoStaging');
+const Regras = require('./shopifyPedidoRegras');
 
 const trim = (v) => String(v == null ? '' : v).trim();
-const soDig = (v) => String(v == null ? '' : v).replace(/\D/g, '');
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
 const CAMPOS = `
-  id name number confirmationNumber createdAt
+  id name number confirmationNumber createdAt updatedAt
   displayFinancialStatus displayFulfillmentStatus cancelledAt
+  tags sourceName
   currentTotalPriceSet { shopMoney { amount currencyCode } }
   currentSubtotalPriceSet { shopMoney { amount } }
   totalShippingPriceSet { shopMoney { amount } }
   totalDiscountsSet { shopMoney { amount } }
-  discountApplications(first: 10) { nodes {
-    allocationMethod targetSelection targetType
-    value { __typename ... on MoneyV2 { amount } ... on PricingPercentageValue { percentage } } } }
   paymentGatewayNames
   note
   customAttributes { key value }
-  customer { id displayName email }
+  localizedFields(first: 10) { nodes { key value } }
+  customer {
+    id displayName firstName lastName email phone
+    cpf: metafield(namespace: "gnatus", key: "cpf") { value }
+    cro: metafield(namespace: "gnatus", key: "cro") { value }
+    croUf: metafield(namespace: "gnatus", key: "cro_uf") { value }
+    defaultAddress { address1 address2 city provinceCode zip phone }
+  }
   purchasingEntity {
     __typename
     ... on PurchasingCompany {
-      company { id name externalId }
-      location { id name taxRegistrationId } }
+      company { id name externalId
+        nomeFantasia: metafield(namespace: "gnatus", key: "nome_fantasia") { value } }
+      location { id name taxRegistrationId
+        ie: metafield(namespace: "gnatus", key: "inscricao_estadual") { value }
+        suframa: metafield(namespace: "gnatus", key: "suframa") { value }
+        bairro: metafield(namespace: "gnatus", key: "bairro") { value }
+        billingAddress { address1 address2 city zoneCode zip phone } }
+    }
   }
   shippingAddress { company address1 address2 city provinceCode zip countryCodeV2 phone }
   shippingLines(first: 5) { nodes { title code source
     originalPriceSet { shopMoney { amount } }
     discountedPriceSet { shopMoney { amount } } } }
-  lineItems(first: 100) { nodes {
-    id sku name quantity
-    originalUnitPriceSet { shopMoney { amount } }
-    discountedUnitPriceSet { shopMoney { amount } }
-    totalDiscountSet { shopMoney { amount } } } }`;
+  lineItems(first: 100) {
+    pageInfo { hasNextPage }
+    nodes {
+      id sku name quantity
+      originalUnitPriceSet { shopMoney { amount } }
+      discountedUnitPriceSet { shopMoney { amount } }
+      discountAllocations { allocatedAmountSet { shopMoney { amount } } } } }`;
+
+// Só o necessário para saber se o pedido é novo ou foi cancelado. ⚠️ A Admin GraphQL
+// recusa consulta com custo acima de 1.000 pontos: 50 pedidos com lineItems(first: 100)
+// custam ~6.000. Por isso a listagem é leve e o pedido completo é lido um a um.
+const CAMPOS_LEVES = 'id number cancelledAt displayFinancialStatus updatedAt';
 
 const atributo = (pedido, chave) =>
   trim((pedido.customAttributes || []).find((a) => trim(a.key) === chave)?.value);
 
-async function buscarPorNumero(numero) {
-  const d = await Api.gql(
+async function buscarPorNumero(loja, numero) {
+  const d = await Api.loja(loja).gql(
     `query($q: String!) { orders(first: 5, query: $q) { nodes { ${CAMPOS} } } }`,
     { q: `name:#${numero}` });
   return (d?.orders?.nodes || []).find((o) => Number(o.number) === Number(numero)) || null;
 }
 
-async function listarRecentes(qtd = 10, filtro = '') {
-  const d = await Api.gql(
-    `query($n: Int!, $q: String) { orders(first: $n, query: $q, sortKey: CREATED_AT, reverse: true) {
-       nodes { ${CAMPOS} } } }`, { n: qtd, q: filtro || null });
-  return d?.orders?.nodes || [];
+const dataISO = (d) => d.toISOString().slice(0, 10);
+
+// Pedidos criados nos últimos `dias`, campos leves, do mais antigo para o mais novo.
+async function listarDesde(loja, { dias = 7, max = 500, agora = new Date() } = {}) {
+  const desde = new Date(agora.getTime() - dias * 86400000);
+  const q = `created_at:>=${dataISO(desde)}`;
+  const todos = [];
+  let depois = null;
+  while (todos.length < max) {
+    const d = await Api.loja(loja).gql(
+      `query($q: String!, $depois: String) {
+         orders(first: 100, after: $depois, query: $q, sortKey: CREATED_AT) {
+           nodes { ${CAMPOS_LEVES} } pageInfo { hasNextPage endCursor } } }`,
+      { q, depois });
+    const pagina = d?.orders;
+    todos.push(...(pagina?.nodes || []));
+    if (!pagina?.pageInfo?.hasNextPage) break;
+    depois = pagina.pageInfo.endCursor;
+  }
+  return todos.slice(0, max);
 }
 
-// Documento do comprador. O checkout é a fonte; o cadastro B2B é reserva. Quando os
-// dois existem e divergem, devolvemos os dois — quem decide não é o integrador.
-function extrairDocumento(pedido) {
-  const doCheckout = soDig(atributo(pedido, 'additional_cpf_cnpj'));
-  const doCadastro = soDig(pedido?.purchasingEntity?.location?.taxRegistrationId);
-  const divergem = !!doCheckout && !!doCadastro && doCheckout !== doCadastro;
-  return { doCheckout, doCadastro, usado: doCheckout || doCadastro, divergem };
-}
-
-// Monta o pedido pronto para a staging, com tudo que impede o envio explicitado.
-async function montar({ Protheus }, pedido) {
+// Monta o pedido pronto para a staging, com tudo que impede o envio explicitado, e o
+// destino dele no fluxo (ignorado, bloqueado, aguardando_*, aprovado, recebido).
+async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {}) {
   const avisos = [];
   const impedimentos = [];
 
@@ -91,90 +115,148 @@ async function montar({ Protheus }, pedido) {
   const frete = num(pedido?.totalShippingPriceSet?.shopMoney?.amount);
   const desconto = num(pedido?.totalDiscountsSet?.shopMoney?.amount);
   const gateway = (pedido.paymentGatewayNames || [])[0] || '';
+  const pago = trim(pedido.displayFinancialStatus).toUpperCase() === 'PAID';
+  const tags = pedido.tags || [];
+  const cancelado = !!pedido.cancelledAt;
 
-  if (pedido.cancelledAt) impedimentos.push('pedido cancelado na loja');
-
-  // --- cliente ---
-  const doc = extrairDocumento(pedido);
-  if (doc.divergem) {
-    avisos.push(`documento diverge: checkout ${doc.doCheckout} × cadastro B2B ${doc.doCadastro} (usando o do checkout)`);
-  }
-  let cliente = null;
-  if (!doc.usado) impedimentos.push('pedido sem CPF/CNPJ (nem no checkout nem no cadastro B2B)');
-  else {
-    cliente = await Staging.resolverCliente(Protheus, doc.usado);
-    if (!cliente.achou) impedimentos.push(`cliente não resolvido: ${cliente.motivo}`);
-    else if (cliente.bloqueado) impedimentos.push(`cliente ${cliente.codigo} está BLOQUEADO no Protheus`);
-  }
-
-  // O externalId da empresa é o vínculo conferido no cadastro. Se existir e divergir
-  // do que o CNPJ resolveu, é sinal de cadastro desatualizado — não escolhemos.
-  const extId = trim(pedido?.purchasingEntity?.company?.externalId);
-  if (cliente?.achou && extId && /^[A-Za-z0-9]+$/.test(extId) && extId !== cliente.codigo) {
-    avisos.push(`empresa da loja aponta para o ERP ${extId}, mas o CNPJ resolveu ${cliente.codigo}`);
-  }
-
-  // --- pagamento ---
-  const pag = Pagamento.resolver(gateway, total);
-  if (!pag.ok) impedimentos.push(pag.motivo);
-
-  // --- itens ---
-  const itens = (pedido?.lineItems?.nodes || []).map((li) => ({
-    produto: trim(li.sku),
-    quantidade: num(li.quantity),
-    // preço COM desconto: é o que o cliente pagou de fato por unidade
-    preco: num(li?.discountedUnitPriceSet?.shopMoney?.amount),
-    precoCheio: num(li?.originalUnitPriceSet?.shopMoney?.amount),
-    descricao: trim(li.name)
-  }));
-  const semSku = itens.filter((i) => !i.produto);
-  if (semSku.length) impedimentos.push(`${semSku.length} item(ns) sem SKU — não dá para identificar o produto no Protheus`);
-
-  const payload = {
-    orderNumber: numero,
-    cnpj: doc.usado,
-    clienteErp: cliente?.achou ? cliente.codigo : '',
-    condPag: pag.ok ? pag.cond : '',
-    formaPag: pag.ok ? pag.forma : '',
-    tabelaPreco: trim(process.env.SHOPIFY_TABELA_PRECO) || '007',
-    transportadora: 'FOB',
-    frete,
-    itens: itens.filter((i) => i.produto)
+  const documento = Regras.extrairDocumento(pedido);
+  const pagamentoErp = Regras.lerPagamentoErp(pedido);
+  const lido = Regras.itensDoPedido(pedido);
+  const entrega = {
+    cep: atributo(pedido, 'additional_info_shipping_zipcode') || trim(pedido?.shippingAddress?.zip),
+    logradouro: atributo(pedido, 'additional_info_shipping_street') || trim(pedido?.shippingAddress?.address1),
+    numero: atributo(pedido, 'additional_info_shipping_number'),
+    complemento: atributo(pedido, 'additional_info_shipping_complement') || trim(pedido?.shippingAddress?.address2),
+    bairro: atributo(pedido, 'additional_info_shipping_neighborhood'),
+    cidade: atributo(pedido, 'additional_info_shipping_city') || trim(pedido?.shippingAddress?.city),
+    uf: atributo(pedido, 'additional_info_shipping_province') || trim(pedido?.shippingAddress?.provinceCode)
   };
 
-  // Valida contra as regras da staging (tamanho de campo, documento, itens).
-  impedimentos.push(...Staging.validar(payload));
-
-  return {
-    numero,
-    nome: pedido.name,
-    confirmacao: trim(pedido.confirmationNumber),
-    criadoEm: pedido.createdAt,
+  const base = {
+    loja, numero, nome: pedido.name, shopifyId: trim(pedido.id),
+    confirmacao: trim(pedido.confirmationNumber), criadoEm: pedido.createdAt,
     situacaoFinanceira: pedido.displayFinancialStatus,
-    gateway,
-    total, frete, desconto,
-    pagamento: pag,
-    exigeCredito: !!pag.exigeCredito,
-    documento: doc,
-    cliente,
-    entrega: {
-      cep: atributo(pedido, 'additional_info_shipping_zipcode') || trim(pedido?.shippingAddress?.zip),
-      logradouro: atributo(pedido, 'additional_info_shipping_street') || trim(pedido?.shippingAddress?.address1),
-      numero: atributo(pedido, 'additional_info_shipping_number'),
-      complemento: atributo(pedido, 'additional_info_shipping_complement'),
-      bairro: atributo(pedido, 'additional_info_shipping_neighborhood'),
-      cidade: atributo(pedido, 'additional_info_shipping_city') || trim(pedido?.shippingAddress?.city),
-      uf: atributo(pedido, 'additional_info_shipping_province') || trim(pedido?.shippingAddress?.provinceCode)
-    },
+    gateway, pago, tags, total, frete, desconto, documento, pagamentoErp, entrega,
     freteInfo: (pedido?.shippingLines?.nodes || []).map((s) => ({
       titulo: trim(s.title), codigo: trim(s.code), origem: trim(s.source),
       valor: num(s?.originalPriceSet?.shopMoney?.amount)
-    })),
+    }))
+  };
+  const tabelaPreco = loja === 'b2c'
+    ? trim(process.env.SHOPIFY_B2C_TABELA_PRECO)
+    : (trim(process.env.SHOPIFY_TABELA_PRECO) || '007');
+  const payloadCom = (cliente, pag) => ({
+    loja,
+    orderNumber: numero,
+    cnpj: documento.usado,
+    clienteErp: cliente?.achou ? cliente.codigo : '',
+    condPag: pag?.ok ? pag.cond : '',
+    formaPag: pag?.ok ? pag.forma : '',
+    tabelaPreco,
+    transportadora: 'FOB',
+    frete,
+    itens: lido.itens
+  });
+
+  // Ignorado (sem-integracao, cancelado, antes do corte, forma que não integra) não
+  // consulta o Protheus: não vai ao ERP de jeito nenhum.
+  const ignorar = Regras.motivoIgnorar({ numero, corte, tags, cancelado, pagamentoErp });
+  if (ignorar) {
+    return {
+      ...base, cliente: null, clienteFaltando: false, cadastro: null, pagamento: null, exigeCredito: false,
+      payload: payloadCom(null, null), avisos, impedimentos,
+      destino: { status: 'ignorado', motivo: ignorar }, pronto: false
+    };
+  }
+
+  // --- documento ---
+  for (const f of documento.fontes.filter((x) => !x.valido)) {
+    avisos.push(`documento ${f.doc} (${f.origem}) inválido, ignorado`);
+  }
+  if (documento.divergem) {
+    const lista = documento.fontes.filter((x) => x.valido).map((x) => `${x.origem} ${x.doc}`).join(' × ');
+    // Na B2C quem compra é pessoa física ou empresa nova: documento que diverge é dúvida
+    // sobre QUEM é o cliente, e a integração não escolhe. Na B2B segue o do checkout.
+    if (loja === 'b2c') impedimentos.push(`documento diverge: ${lista}`);
+    else avisos.push(`documento diverge: ${lista} (usando ${documento.usado})`);
+  }
+
+  // --- cliente ---
+  let cliente = null;
+  let clienteFaltando = false;
+  if (!documento.usado) {
+    impedimentos.push('pedido sem CPF/CNPJ válido');
+  } else {
+    cliente = await Staging.resolverCliente(Protheus, documento.usado);
+    if (!cliente.achou) clienteFaltando = true;
+    else if (cliente.bloqueado) impedimentos.push(`cliente ${cliente.codigo} está BLOQUEADO no Protheus`);
+  }
+  const extId = trim(pedido?.purchasingEntity?.company?.externalId);
+  if (cliente?.achou && extId && /^[A-Za-z0-9]+$/.test(extId) && extId !== cliente.codigo) {
+    avisos.push(`empresa da loja aponta para o ERP ${extId}, mas o documento resolveu ${cliente.codigo}`);
+  }
+  const cadastro = clienteFaltando ? Regras.montarCadastro(pedido, documento.usado) : null;
+
+  // O ERP fatura e despacha para o endereço da SA1; o frete foi calculado para o do
+  // pedido. Na B2C (cliente final, um endereço) divergência para o pedido.
+  if (loja === 'b2c' && cliente?.achou && Regras.cepDiverge(entrega.cep, cliente.cep)) {
+    impedimentos.push(`endereço de entrega (CEP ${entrega.cep.replace(/\D/g, '')}) diferente do cadastro no Protheus (CEP ${cliente.cep})`);
+  }
+
+  // --- pagamento ---
+  let pagamento = null;
+  let pagamentoGateway = null;
+  if (pagamentoErp && !pagamentoErp.erro) {
+    pagamento = Pagamento.resolverApp(pagamentoErp);
+    if (!pagamento.ok) impedimentos.push(pagamento.motivo);
+  } else if (!pagamentoErp && trim(gateway).toLowerCase() !== 'manual') {
+    pagamento = Pagamento.resolver(gateway, total);
+    pagamentoGateway = pagamento;
+    if (!pagamento.ok) impedimentos.push(pagamento.motivo);
+  }
+
+  // --- itens ---
+  if (lido.maisDe100) impedimentos.push('pedido com mais de 100 linhas: a leitura traz só as 100 primeiras');
+  if (lido.semSku.length) {
+    impedimentos.push(`${lido.semSku.length} linha(s) sem SKU (${lido.semSku.join(', ')}): sem regra no ERP`);
+  }
+  if (lido.itens.length) {
+    const prod = await Staging.conferirProdutos(Protheus, lido.itens.map((i) => i.produto));
+    if (prod.faltando.length) {
+      const composto = prod.faltando.some((c) => c.includes('-'));
+      impedimentos.push(`produto(s) fora do Protheus: ${prod.faltando.join(', ')}${composto ? ' — SKU composto sem regra (Q1)' : ''}`);
+    }
+    if (prod.bloqueados.length) impedimentos.push(`produto(s) bloqueado(s) no Protheus: ${prod.bloqueados.join(', ')}`);
+  }
+  // Linha sem SKU ou leitura cortada já explicam a diferença de total.
+  const totalErro = Regras.conferirTotal({ soma: lido.soma, frete, total, unidades: lido.unidades });
+  if (totalErro && !lido.semSku.length && !lido.maisDe100) impedimentos.push(totalErro);
+
+  const payload = payloadCom(cliente, pagamento);
+  // Regras da staging (tamanho de campo, documento, faixa). Sem documento, o motivo já
+  // está nos impedimentos.
+  if (documento.usado) {
+    for (const e of Staging.validar(payload)) if (!impedimentos.includes(e)) impedimentos.push(e);
+  }
+
+  const destino = Regras.decidirDestino({
+    loja, numero, corte, tags, cancelado, pago, gateway, pagamentoErp, pagamentoGateway,
+    clienteFaltando, impedimentos
+  });
+
+  return {
+    ...base,
+    cliente,
+    clienteFaltando,
+    cadastro,
+    pagamento,
+    exigeCredito: destino.status === 'aguardando_credito',
     payload,
     avisos,
     impedimentos,
-    pronto: impedimentos.length === 0
+    destino,
+    pronto: !impedimentos.length && !clienteFaltando && !['ignorado', 'bloqueado'].includes(destino.status)
   };
 }
 
-module.exports = { buscarPorNumero, listarRecentes, montar, extrairDocumento, CAMPOS };
+module.exports = { buscarPorNumero, listarDesde, montar, CAMPOS, CAMPOS_LEVES };
