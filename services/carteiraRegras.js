@@ -6,7 +6,7 @@
 //   - services/painelEstoqueCompras.js             (Painel de Estoque do Compras)
 //
 // Descoberto em 22/09/2026: o arquivo que Compras subia todo dia no painel era o
-// próprio export .xlsx da intranet (as colunas batem: Data Entrega na D, Código na Y,
+// próprio export .xlsx da intranet (as colunas batem: Data Faturamento na D, Código na Y,
 // Descrição na Z, Saldo na AD). Enquanto o painel usava outra regra, ele mostrava
 // 4.573 linhas onde o export mostrava 3.416 — item bloqueado e CFOP fora da carteira
 // entravam na conta.
