@@ -131,6 +131,45 @@ test('a TES usa a UF e o contribuinte do cadastro no Protheus', async () => {
   assert.deepEqual([await tes({ contrib: '1' }), await tes({ contrib: '2' })], ['623', '531']);
 });
 
+const compraDe = (taxRegistrationId, ie = '') => ({
+  company: { name: 'Clínica Exemplo Ltda', abertura: { value: '2015-03-02' } },
+  location: { taxRegistrationId, ie: { value: ie }, bairro: { value: 'Centro' },
+    billingAddress: { address1: 'Rua X, 282', city: 'Barretos', zoneCode: 'SP', zip: '14780-000', phone: '+551633334444' } }
+});
+
+// O Protheus trata "ISENTO" como não contribuinte; a TES precisa dizer o mesmo.
+test('empresa nova com IE "ISENTO" recebe TES de não contribuinte', async () => {
+  const computador = { cod: '008027', bloq: '2', descricao: 'COMPUTADOR', tipo: 'MR', ipi: 0, origem: '0' };
+  const tes = async (ie) => {
+    const p = { ...pedidoB2C({ sku: '008027' }), localizedFields: { nodes: [] }, purchasingEntity: compraDe('11222333000181', ie) };
+    const m = await Pedidos.montar({ Protheus: protheusFalso({ SB1010: [computador], CC2010: barretos }) }, p, opc);
+    assert.equal(m.destino.status, 'aprovado', m.destino.motivo);
+    return m.payload.itens[0].tes;
+  };
+  assert.deepEqual([await tes('ISENTO'), await tes(''), await tes('123.456.789.110')], ['531', '531', '623']);
+});
+
+// Sem isto, a venda da empresa sairia no nome e no CPF de quem fez a compra.
+test('compra de empresa sem CNPJ válido para, mesmo com o CPF do contato à mão', async () => {
+  for (const [fiscal, Protheus] of [[[], clienteNovo], [[{ key: 'TAX_CREDENTIAL_BR', value: '529.982.247-25' }], clienteNovo],
+    [[{ key: 'TAX_CREDENTIAL_BR', value: '529.982.247-25' }], sa1ESb1Ok]]) {
+    const p = { ...pedidoB2C(), localizedFields: { nodes: fiscal }, purchasingEntity: compraDe('') };
+    p.customer.cpf = { value: '529.982.247-25' };
+    const m = await Pedidos.montar({ Protheus: protheusFalso(Protheus) }, p, opc);
+    assert.equal(m.destino.status, 'bloqueado');
+    assert.match(m.destino.motivo, /sem CPF\/CNPJ válido|compra de empresa com CPF/);
+  }
+});
+
+test('CNPJ sem empresa na loja: só passa se o cliente já existe no Protheus', async () => {
+  const p = { ...pedidoB2C(), localizedFields: { nodes: [{ key: 'TAX_CREDENTIAL_BR', value: '11.222.333/0001-81' }] } };
+  const novo = await Pedidos.montar({ Protheus: protheusFalso(clienteNovo) }, p, opc);
+  assert.equal(novo.destino.status, 'bloqueado');
+  assert.match(novo.destino.motivo, /CNPJ de cliente novo sem empresa cadastrada na loja/);
+  const existente = await Pedidos.montar({ Protheus: protheusFalso(sa1ESb1Ok) }, p, opc);
+  assert.equal(existente.destino.status, 'aprovado');
+});
+
 test('item sem TES definida bloqueia com o motivo', async () => {
   const m = await Pedidos.montar({ Protheus: protheusFalso({ ...sa1ESb1Ok, SA1010: [{ ...clienteSa1, suframa: '123456' }] }) }, pedidoB2C(), opc);
   assert.equal(m.destino.status, 'bloqueado');

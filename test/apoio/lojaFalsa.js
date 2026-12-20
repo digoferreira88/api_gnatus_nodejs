@@ -4,13 +4,15 @@
 // SZ6010 em memória: guarda as linhas gravadas e responde às contagens por Z6_IDPORTAL.
 // `quedas` = quantas vezes a conexão cai DEPOIS de o comando ter valido: o
 // services/protheus.js repete sozinho o comando nesse caso, e aqui também.
-// `pedidosErp` = SC5: { id_externo: [numero, documento] }, o que o PedidoVenda/incluir criou.
+// `pedidosErp` = SC5 e SC6: { id_externo: [numero, documento, soma dos itens] }, o que o
+// PedidoVenda/incluir criou.
 function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados = [], pedidosErp = {} } = {}) {
   const tab = [...linhas];
   const inserts = [];
   const executar = (sql, p) => {
     if (/C5_IDPORTA = @id/.test(sql)) return pedidosErp[p.id] ? [{ num: pedidosErp[p.id][0] }] : [];
     if (/C5_NUM = @numero/.test(sql)) return Object.values(pedidosErp).filter(([num]) => num === p.numero).map(([, cgc]) => ({ cgc }));
+    if (/SC6010/.test(sql)) return Object.values(pedidosErp).filter(([num]) => num === p.numero).map(([, , total]) => ({ total }));
     if (/SA1010/.test(sql)) return cliente ? [cliente] : [];
     if (/SB1010/.test(sql)) {
       return Object.values(p).map((cod) => ({ cod, bloq: bloqueados.includes(cod) ? '1' : '2', descricao: 'PECA', tipo: 'MR', ipi: 0, origem: '0' }));
@@ -44,7 +46,7 @@ function stagingComMemoria({ quedas = 0, linhas = [], cliente = null, bloqueados
 
 // tab_shopify_pedido em memória. Entende só o que o fluxo usa: SET coluna = @param/NOW()/NULL,
 // filtro por (loja, order_number), por status, por simulado_em e pela tentativa em aberto
-// (envio_resultado), e RETURNING.
+// (envio_resultado, com ou sem os 15 minutos), e RETURNING.
 function filaComMemoria(linhas = []) {
   const tab = new Map();
   const logs = [];
@@ -56,7 +58,8 @@ function filaComMemoria(linhas = []) {
     const um = trecho.match(/status = '(\w+)'/);
     return um ? [um[1]] : null;
   };
-  const emAberto = (l) => ['enviando', 'incerto'].includes(l.envio_resultado) && Date.now() - new Date(l.envio_em) < 15 * 60000;
+  const aberta = (l) => ['enviando', 'incerto'].includes(l.envio_resultado);
+  const recente = (l) => Date.now() - new Date(l.envio_em) < 15 * 60000;
   return {
     logs,
     linha: (loja, n) => tab.get(chave(loja, n)),
@@ -67,8 +70,9 @@ function filaComMemoria(linhas = []) {
       const onde = sql.slice(corte);
       const st = statusDe(onde);
       const serve = (l) => l.loja === p.loja && (p.n === undefined || l.order_number === p.n)
-        && (!st || st.includes(l.status)) && !(/\bsimulado_em IS NULL/.test(onde) && l.simulado_em)
-        && !(/envio_resultado NOT IN \('enviando', 'incerto'\)/.test(onde) && emAberto(l));
+        && (!st || st.includes(l.status)) && !(/status = @de\b/.test(onde) && l.status !== p.de)
+        && !(/\bsimulado_em IS NULL/.test(onde) && l.simulado_em && !(/OR envio_resultado IN/.test(onde) && aberta(l)))
+        && !(/envio_resultado NOT IN \('enviando', 'incerto'\)/.test(onde) && aberta(l) && (!/envio_em < NOW/.test(onde) || recente(l)));
       const achadas = [...tab.values()].filter(serve);
       if (/^\s*SELECT/.test(sql)) return achadas.map((l) => ({ ...l }));
       if (!/^\s*UPDATE tab_shopify_pedido/.test(sql)) throw new Error('SQL que a fila falsa não conhece: ' + sql);

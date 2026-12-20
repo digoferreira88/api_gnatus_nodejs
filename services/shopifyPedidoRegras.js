@@ -23,7 +23,7 @@ const atributo = (pedido, chave) =>
 //   checkout -> atributo additional_cpf_cnpj (app de CPF/CNPJ do checkout B2B)
 //   fiscal   -> localizedFields TAX_CREDENTIAL_BR (campo fiscal do checkout e do app)
 //   cadastro -> metafield gnatus.cpf do Customer (o app grava; o pedido de registro
-//               não traz o campo fiscal)
+//               não traz o campo fiscal). Em compra de empresa é o CPF do contato: não conta
 //   empresa  -> taxRegistrationId da CompanyLocation (cadastro B2B)
 // Documento com dígito verificador errado não conta: CPF/CNPJ zerado casa com cliente
 // real na SA1 (ver protheusPedidoStaging.digitosValidos).
@@ -32,7 +32,7 @@ function extrairDocumento(pedido) {
   const candidatos = [
     ['checkout', atributo(pedido, 'additional_cpf_cnpj')],
     ['fiscal', fiscal],
-    ['cadastro', pedido?.customer?.cpf?.value],
+    ['cadastro', pedido?.purchasingEntity?.company ? '' : pedido?.customer?.cpf?.value],
     ['empresa', pedido?.purchasingEntity?.location?.taxRegistrationId]
   ];
   const fontes = candidatos
@@ -218,7 +218,8 @@ const cepDiverge = (cepEntrega, cepCadastro) => {
 function telefone(bruto) {
   let d = soDig(bruto);
   if (d.startsWith('55') && d.length >= 12) d = d.slice(2);
-  if (d.length < 10) return {};
+  d = d.replace(/^0+/, '');
+  if (d.length !== 10 && d.length !== 11) return {};
   const ddd = d.slice(0, 2);
   const numero = d.slice(2);
   return numero.length === 9 && numero.startsWith('9')
@@ -241,8 +242,8 @@ function montarCadastro(pedido, doc) {
   const c = pedido?.customer || {};
   const pj = !!empresa;
   const end = pj ? (local?.billingAddress || {}) : (c.defaultAddress || {});
-  const nomePf = [trim(c.firstName), trim(c.lastName)].filter(Boolean).join(' ') || trim(c.displayName);
-  const nome = pj ? trim(empresa.name) : nomePf;
+  // Nunca o displayName: sem nome e sobrenome, a Shopify põe nele o e-mail ou o telefone.
+  const nome = pj ? trim(empresa.name) : [trim(c.firstName), trim(c.lastName)].filter(Boolean).join(' ');
   const fone = telefone(pj ? (end.phone || c.phone) : (c.phone || end.phone));
 
   const cliente = {

@@ -19,10 +19,12 @@ const payload = (over = {}) => ({
     ie: '', suframa: '', cro: '12345', cro_uf: 'SP' },
   ...over
 });
-// SC5 falso: `pedidos` = { id_externo: [numero, documento] }.
+// SC5 e SC6 falsos: `pedidos` = { id_externo: [numero, documento, soma dos itens] }.
 const protheus = (pedidos = {}) => ({ connectAndQuery: async (sql, p) => {
   if (/C5_IDPORTA = @id/.test(sql)) return pedidos[p.id] ? [{ num: pedidos[p.id][0] }] : [];
   if (/C5_NUM = @numero/.test(sql)) return Object.values(pedidos).filter(([num]) => num === p.numero).map(([, cgc]) => ({ cgc }));
+  // Sem NOLOCK: item de uma transação ainda aberta não conta como gravado.
+  if (/SC6010 WITH \(READPAST\)/.test(sql)) return Object.values(pedidos).filter(([num]) => num === p.numero).map(([, , total]) => ({ total: total ?? null }));
   throw new Error('SQL inesperado: ' + sql);
 } });
 function responder(t, resposta) {
@@ -86,6 +88,27 @@ test('o que falta definir da loja para o pedido, dizendo o quê', () => {
 test('a condição 000 é recusada: o Protheus daria mais 5% de desconto', () =>
   assert.match(V.validar(payload({ condPag: '000' }))[0], /condição 000 dá 5% de desconto no Protheus/));
 
+test('o tipo de pessoa precisa bater com o documento', () => {
+  const cliente = { ...payload().cliente };
+  const erros = (over) => V.validar(payload(over));
+  assert.deepEqual(erros({ cliente: { ...cliente, pessoa: 'J' } }), ['compra de empresa com CPF: falta o CNPJ dela na loja']);
+  assert.deepEqual(erros({ cliente: { ...cliente, pessoa: 'J' }, clienteErp: '012345' }), ['compra de empresa com CPF: falta o CNPJ dela na loja']);
+  assert.deepEqual(erros({ cnpj: '11222333000181' }), ['CNPJ de cliente novo sem empresa cadastrada na loja']);
+  assert.deepEqual(erros({ cnpj: '11222333000181', clienteErp: '012345' }), []);
+  assert.deepEqual(erros({ cnpj: '11222333000181', cliente: { ...cliente, pessoa: 'J' } }), []);
+  const { cliente: c } = V.montarCorpo(payload({ cnpj: '11222333000181', clienteErp: '012345' }));
+  assert.deepEqual([c.pessoa, c.genero], ['J', 'E']);
+});
+
+// Texto maior que o campo da SA1: melhor parar aqui, à vista, do que ser recusado a cada hora.
+test('texto do cliente novo que não cabe no cadastro do Protheus', () => {
+  const com = (over, resto) => V.validar(payload({ cliente: { ...payload().cliente, ...over }, ...resto }));
+  assert.deepEqual(com({ nome: 'A'.repeat(61), endereco: 'B'.repeat(81) }),
+    ['nome do cliente passa de 60 caracteres', 'endereço do cliente passa de 80 caracteres']);
+  assert.deepEqual(com({ nome: 'A'.repeat(60) }), []);
+  assert.deepEqual(com({ nome: 'A'.repeat(61) }, { clienteErp: '012345' }), []);
+});
+
 test('documento, itens e quantidade inteira', () => {
   assert.match(V.validar(payload({ cnpj: '00000000000' }))[0], /inválido/);
   assert.match(V.validar(payload({ itens: [] }))[0], /sem itens/);
@@ -133,7 +156,11 @@ test('sem serviço: serviço não publicado, sem licença, fora do ar ou demorou
   assert.deepEqual([(await ler({ erro: 'TIMEOUT' })).resultado, (await ler({ erro: 'TIMEOUT' })).semServico], ['incerto', true]);
   assert.deepEqual([(await ler({ http: 500 })).resultado, (await ler({ http: 500 })).semServico], ['incerto', true]);
   const gravando = await ler({ http: 409, corpo: { status: 'EM_ANDAMENTO' } });
-  assert.deepEqual([gravando.resultado, gravando.semServico], ['incerto', false]);
+  assert.deepEqual([gravando.resultado, gravando.semServico, gravando.causa], ['incerto', false, 'resposta inesperada do Protheus (HTTP 409)']);
+  const causa = async (corpo) => (await ler({ http: 500, corpo })).causa;
+  assert.equal(await causa({ message: 'Internal Server Error' }), 'resposta inesperada do Protheus (HTTP 500: Internal Server Error)');
+  assert.equal(await causa({ inconsistencias: [{ campo: 'C6_TES', mensagem: 'x' }] }), 'resposta inesperada do Protheus (HTTP 500: C6_TES: x)');
+  assert.equal((await ler({ erro: 'TIMEOUT' })).causa, 'sem resposta do Protheus');
 });
 
 test('simulação: manda simular=true e não confere número', async (t) => {
@@ -145,8 +172,9 @@ test('simulação: manda simular=true e não confere número', async (t) => {
 
 // ---------------------------------------------------------------- procurar no SC5
 test('procurar: acha o pedido pelo id, recusa o de outro documento e não confunde falha com ausência', async () => {
-  const achado = { Protheus: protheus({ 801050: ['098765', '52998224725'] }) };
-  assert.equal(await V.procurar(achado, 1050, '52998224725'), '098765');
+  const achado = { Protheus: protheus({ 801050: ['098765', '52998224725', 201] }) };
+  assert.deepEqual(await V.procurar(achado, 1050, '52998224725'), { pedido: '098765', total: 201 });
+  await assert.rejects(V.procurar({ Protheus: protheus({ 801050: ['098765', '52998224725'] }) }, 1050, '52998224725'), /pedido 098765 .*ainda sem itens/);
   assert.equal(await V.procurar({ Protheus: protheus() }, 1050, '52998224725'), null);
   await assert.rejects(V.procurar(achado, 1050, '11144477735'), /pedido 098765 do Protheus é de outro CPF\/CNPJ/);
   await assert.rejects(V.procurar({ Protheus: { connectAndQuery: async () => { throw new Error('rede'); } } }, 1050, '52998224725'),

@@ -44,6 +44,24 @@ function validarItem(it, i) {
   return erros;
 }
 
+// Tamanho dos campos da SA1 (SX3, conferido em 19/12/2026).
+const TAMANHO = [['nome', 'nome', 60], ['endereco', 'endereço', 80], ['bairro', 'bairro', 40],
+  ['complemento', 'complemento', 50], ['email', 'e-mail', 150]];
+
+// O documento tem de ser de quem compra: empresa com CPF é o CPF do contato.
+function validarCliente(pedido) {
+  const c = pedido.cliente || {};
+  const cnpj = soDig(pedido.cnpj).length === 14;
+  const novo = !trim(pedido.clienteErp);
+  const erros = [];
+  if (trim(c.pessoa) === 'J' && !cnpj) erros.push('compra de empresa com CPF: falta o CNPJ dela na loja');
+  if (trim(c.pessoa) === 'F' && cnpj && novo) erros.push('CNPJ de cliente novo sem empresa cadastrada na loja');
+  if (novo) {
+    for (const [campo, rotulo, max] of TAMANHO) if (trim(c[campo]).length > max) erros.push(`${rotulo} do cliente passa de ${max} caracteres`);
+  }
+  return erros;
+}
+
 function validar(pedido) {
   const erros = [];
   const n = Number(pedido.orderNumber);
@@ -51,6 +69,7 @@ function validar(pedido) {
   else if (n >= TETO_NUMERO) erros.push(`número do pedido ${n} fora da faixa da loja (máximo ${TETO_NUMERO - 1})`);
 
   if (!digitosValidos(soDig(pedido.cnpj))) erros.push(`CNPJ/CPF ${soDig(pedido.cnpj) || '(vazio)'} inválido`);
+  else erros.push(...validarCliente(pedido));
   // A 000 põe 5% de desconto no cabeçalho do pedido (E4_ZPDESC): o Protheus cobraria menos
   // do que o cliente pagou.
   if (trim(pedido.condPag) === '000') erros.push('condição 000 dá 5% de desconto no Protheus: não usar na loja B2C');
@@ -75,6 +94,7 @@ function montarCorpo(pedido, { simular = false } = {}) {
   const cel = { ddd: trim(c.ddd_celular), numero: trim(c.celular) };
   const telefone = fixo.numero ? fixo : cel;
   const celular = cel.numero ? cel : fixo;
+  const pj = soDig(pedido.cnpj).length === 14;
   return {
     filial: '01',
     simular: !!simular,
@@ -85,10 +105,10 @@ function montarCorpo(pedido, { simular = false } = {}) {
       cgc: soDig(pedido.cnpj),
       codigo: trim(pedido.clienteErp),
       loja: trim(pedido.clienteLoja),
-      pessoa: trim(c.pessoa),
+      pessoa: pj ? 'J' : 'F',
       nome: Envio.semAcento(c.nome),
       nome_reduzido: Envio.nomeReduzido(c.nome_reduzido || c.nome),
-      genero: trim(c.genero),
+      genero: pj ? 'E' : trim(c.genero),
       data_nascimento: trim(c.data_nascimento),
       rg: '',                                  // dispensado na loja B2C (Diego, 18/12/2026)
       ie: soDig(c.ie),
@@ -134,10 +154,20 @@ const descreverInconsistencias = (lista) => (lista || [])
   .map((i) => [[i.item && `item ${i.item}`, i.campo].filter(Boolean).join(' '), i.mensagem].filter(Boolean).join(': '))
   .filter(Boolean).join('; ');
 
+// Por que não dá para saber se o pedido nasceu. O 500 do PV001 traz a causa no corpo, e
+// também sai quando uma simulação deixa registro gravado: sem ela não há o que corrigir.
+function causaIncerta(resp, http, r) {
+  if (!http) return 'sem resposta do Protheus';
+  const c = resp.corpo || {};
+  const texto = descreverInconsistencias(r.inconsistencias) || trim(c.mensagem || c.message || c.errorMessage);
+  return `resposta inesperada do Protheus (HTTP ${http}${texto ? `: ${texto}` : ''})`;
+}
+
 const deOutro = (numero) => `o pedido ${numero} do Protheus é de outro CPF/CNPJ: conferir lá antes de mandar de novo`;
 
 // resultado: criado | ja_existia | recusado | sem_licenca | incerto (pode ter criado).
 // semServico: o problema é do serviço, não deste pedido — não adianta tentar os outros agora.
+// causa: só no incerto, o que se sabe do motivo.
 async function enviar({ Protheus }, pedido, { simular = false } = {}) {
   const erros = validar(pedido);
   pedido.itens?.forEach((it, i) => { if (!trim(it.tes)) erros.push(`item ${i + 1}: sem TES`); });
@@ -150,20 +180,35 @@ async function enviar({ Protheus }, pedido, { simular = false } = {}) {
   const r = { ...lido, semServico: !!resp.erro || [401, 403, 404, 503].includes(http) || http >= 500 };
   if (http === 404) r.mensagem = 'o serviço PedidoVenda/incluir não existe no Protheus configurado (404)';
   else if (r.resultado === 'recusado') r.mensagem = descreverInconsistencias(r.inconsistencias) || r.mensagem;
+  else if (r.resultado === 'incerto') r.causa = causaIncerta(resp, http, r);
 
   if (simular || !r.pedido || !['criado', 'ja_existia'].includes(r.resultado)) return r;
   const conferido = await Cliente.conferirNumeroProtheus({ services: { Protheus } }, r.pedido, pedido.cnpj);
   return conferido === 'divergente' ? { ...r, resultado: 'recusado', mensagem: deOutro(r.pedido) } : r;
 }
 
-// O Protheus já tem o pedido? Usado depois de um envio sem resposta. Devolve o número ou
-// null; não conseguir conferir é erro, nunca "não existe".
+// Soma dos itens gravados (C6_ZPRCVEN, com IPI), o mesmo `total` da resposta do REST. null =
+// nenhum item. READPAST, e não NOLOCK: linha de uma transação ainda aberta fica de fora.
+async function totalNoProtheus(Protheus, numero) {
+  const r = await Protheus.connectAndQuery(
+    `SELECT SUM(C6_ZPRCVEN * C6_QTDVEN) total FROM SC6010 WITH (READPAST)
+      WHERE C6_FILIAL = '01' AND C6_NUM = @numero AND D_E_L_E_T_ <> '*'`, { numero });
+  return r[0]?.total == null ? null : n2(r[0].total);
+}
+
+// O Protheus já tem o pedido? Usado depois de um envio sem resposta. Devolve { pedido, total }
+// ou null; não conseguir conferir é erro, nunca "não existe". A SC5 é lida com NOLOCK: sem
+// itens gravados, o número pode ser de uma inclusão que ainda vai ser desfeita.
 async function procurar({ Protheus }, orderNumber, cnpj) {
   const app = { services: { Protheus } };
   const r = await Cliente.pedidoNoProtheusPorId(app, idExterno(orderNumber));
   if (r.situacao === 'nao_existe') return null;
   const conferido = r.situacao === 'existe' ? await Cliente.conferirNumeroProtheus(app, r.numero, cnpj) : 'nao_conferido';
-  if (conferido === 'ok') return r.numero;
+  if (conferido === 'ok') {
+    const total = await totalNoProtheus(Protheus, r.numero);
+    if (total == null) throw new Error(`o pedido ${r.numero} aparece no Protheus ainda sem itens: a intranet confere de novo na próxima rodada`);
+    return { pedido: r.numero, total };
+  }
   if (conferido === 'divergente') throw new Error(deOutro(r.numero));
   throw new Error('não deu para conferir no Protheus se o pedido já existe');
 }

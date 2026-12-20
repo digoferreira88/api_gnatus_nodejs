@@ -1393,7 +1393,8 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 
 - A rodada manual pela tela roda mesmo com a loja desligada, mas sempre em simulação.
 - **Antes de enviar** o pedido é relido na loja. Aprovado pelo pagamento só vai se o pagamento continuar confirmado; aprovado pelo Financeiro só vai se for o mesmo pedido que foi aprovado (coluna `aprovado_foto`). Se mudou, volta para a fila com o motivo. Na B2B as linhas entram num comando só e `linhas_enviadas` guarda quantas foram: o pedido só é confirmado com todas numeradas.
-- **Envio da B2C sem resposta** (timeout, erro 500, API reiniciada no meio): o pedido pode ter sido criado. As colunas `envio_em` e `envio_resultado` (migration 160) guardam a tentativa. Por 15 minutos nada é reenviado, nem pelo botão; depois a intranet procura o `C5_IDPORTA` na SC5 e adota o número, ou manda de novo com o mesmo identificador. Pedido recusado pelo Protheus é tentado de hora em hora; a rodada manual tenta na hora.
+- **Envio da B2C sem resposta** (timeout, erro 500, API reiniciada no meio): o pedido pode ter sido criado. As colunas `envio_em`, `envio_resultado` e `envio_total` (migration 160) guardam a tentativa. Por 15 minutos nada é reenviado, nem pelo botão; depois a intranet procura o `C5_IDPORTA` na SC5 e adota o número, conferindo o total dos itens, ou manda de novo com o mesmo identificador. A procura acontece também em simulação: voltar a loja para `SIMULAR=1` não perde um pedido que nasceu. Pedido recusado pelo Protheus é tentado de hora em hora; a rodada manual tenta na hora. Simulação sem resposta ou com erro 500 só se repete pelo botão.
+- **Compra de empresa** exige o CNPJ dela na loja: o CPF do contato não serve, e sem o CNPJ o pedido bloqueia.
 - **Dados do cliente novo** vêm do cadastro da loja (metafields `gnatus.*` gravados pelo app Força de Vendas): gênero, data de nascimento, bairro, CRO. A cidade precisa existir na tabela CC2 do Protheus, e o CEP de entrega precisa ser o do cadastro.
 - **Só a Getnet confirma pagamento sozinha.** Pago pelo "Marcar como pago" do painel da Shopify vai para a análise (perm 8006). Compra feita no checkout do site da B2C fica bloqueada até o Financeiro definir as condições.
 - **Alertas** ([services/shopifyPedidoAlertas.js](services/shopifyPedidoAlertas.js)): 2 h sem número do Protheus, pedido que entrou pela metade, total diferente no Protheus, pedido parado há 4 h úteis, cancelado ou reembolsado depois de ir ao ERP, e três rodadas automáticas seguidas com erro.
@@ -1404,7 +1405,9 @@ Origem: NC de auditoria (ISO 13485 §6.2) — colaborador exercendo a função s
 3. ⚠️ **Antes de pôr `..._SIMULAR=0`, subir o `..._CORTE` para o próximo pedido.** Os pedidos aprovados durante a simulação continuam aprovados: com o corte antigo, todos iriam para o Protheus de uma vez, inclusive os que alguém já tenha digitado à mão. Com o corte novo, eles saem da fila como "anterior à integração". Os que estiverem em análise de crédito não podem mais ser aprovados: reprovar.
 4. `pm2 restart api --update-env` e acompanhar o primeiro pedido até o número do Protheus (na B2B, 15 a 40 min), conferindo itens, preço, frete e condição no ERP.
 
-Para parar: `..._ATIVO=0` e reiniciar. Na B2B, o que já está na SZ6010 continua sendo processado pelo Protheus.
+Para parar: `..._ATIVO=0` e reiniciar. Na B2B, o que já está na SZ6010 continua sendo processado pelo Protheus. Na B2C, 15 minutos depois, clicar em "Simular agora" na tela: se o reinício pegou um envio no meio, é essa rodada que confere no Protheus se o pedido nasceu (com a loja desligada, nenhuma outra confere).
+
+⚠️ A migration 160 e a versão da API que a usa sobem juntas, mesmo com as lojas desligadas: sem as colunas novas a tela da fila dá erro, e a versão anterior lia as que a 160 remove.
 
 ---
 

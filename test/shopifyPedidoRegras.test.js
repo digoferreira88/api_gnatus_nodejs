@@ -185,6 +185,16 @@ test('CEP compara só dígitos e ignora vazio', () => {
   assert.equal(R.cepDiverge('14780-000', ''), false);
 });
 
+// ---------------------------------------------------------------- documento da empresa
+// O CPF gravado no cliente é o do contato: quem compra é a empresa.
+test('compra de empresa não usa o CPF do contato', () => {
+  const compra = (taxRegistrationId) => R.extrairDocumento({ customer: { cpf: { value: '52998224725' } },
+    purchasingEntity: { company: { name: 'Clínica' }, location: { taxRegistrationId } } });
+  assert.deepEqual([compra('11222333000181').usado, compra('11222333000181').divergem], ['11222333000181', false]);
+  assert.equal(compra('').usado, '');
+  assert.equal(compra('11222333000199').usado, '');
+});
+
 // ---------------------------------------------------------------- cadastro
 test('cadastro de pessoa física com celular', () => {
   const p = { customer: { firstName: 'Ana', lastName: 'Teste', email: 'ana@exemplo.com', phone: '+5516999998888',
@@ -215,6 +225,22 @@ test('cadastro: o que falta é dito campo a campo, sem valor inventado', () => {
   for (const value of ['17/05/1990', '2090-01-01', '1990-02-31', '1850-01-01']) assert.deepEqual(faltando({ nascimento: { value } }), ['data_nascimento'], value);
   assert.deepEqual(faltando({ email: '', phone: null }), ['email', 'telefone']);
   assert.deepEqual(faltando({ defaultAddress: null }), ['cep', 'endereco', 'municipio', 'uf']);
+});
+
+// Sem nome e sobrenome, o displayName da Shopify traz o e-mail: iria para a SA1 e para a nota.
+test('cadastro: cliente sem nome na loja fica com o nome faltando', () => {
+  const r = R.montarCadastro({ customer: { displayName: 'ana@exemplo.com', email: 'ana@exemplo.com' } }, '52998224725');
+  assert.equal(r.cliente.nome, '');
+  assert.ok(r.faltando.includes('nome'));
+});
+
+test('cadastro: telefone com zero ou código do país na frente, e o que não é telefone', () => {
+  const fone = (phone) => { const { cliente: c } = R.montarCadastro({ customer: { phone } }, '52998224725'); return [c.ddd, c.telefone, c.ddd_celular, c.celular]; };
+  assert.deepEqual(fone('016 99999-8888'), ['', '', '16', '999998888']);
+  assert.deepEqual(fone('+55 (016) 99999-8888'), ['', '', '16', '999998888']);
+  assert.deepEqual(fone('(55) 99999-8888'), ['', '', '55', '999998888']);
+  assert.deepEqual(fone('016 3333-4444'), ['16', '33334444', '', '']);
+  assert.deepEqual(fone('015 16 99999-8888'), ['', '', '', '']);             // com operadora: não adivinha
 });
 
 test('cadastro de empresa com telefone fixo e dados do local', () => {

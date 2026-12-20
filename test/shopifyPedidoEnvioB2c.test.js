@@ -21,21 +21,23 @@ const recusa = { http: 422, corpo: { status: 'REJEITADO', inconsistencias: [{ ca
 
 // cena(): a loja com um pedido de R$ 120 (frete 20), a fila com a linha dele e um Protheus que
 // cria o pedido 098765 a cada chamada com simular = false. `responder` troca a resposta; com
-// `cria`, o pedido nasce mesmo sem a resposta chegar.
-function cena(t, { pedido = pedidoDaLoja({ frete: 20 }), linha = {}, cliente = CLIENTE, outras = [], responder, cria = !responder } = {}) {
+// `cria`, o pedido nasce mesmo sem a resposta chegar. `aoLer` roda quando a loja é lida e
+// `aoChamar`, durante a chamada ao Protheus.
+function cena(t, { pedido = pedidoDaLoja({ frete: 20 }), linha = {}, cliente = CLIENTE, outras = [], responder, cria = !responder, aoLer, aoChamar } = {}) {
   const loja = { pedido };
   const tags = [];
   const corpos = [];
-  t.mock.method(Pedidos, 'buscarPorNumero', async (l, n) => (n === 1050 ? loja.pedido : pedidoDaLoja({ numero: n })));
+  t.mock.method(Pedidos, 'buscarPorNumero', async (l, n) => { if (aoLer) aoLer(Pg.linha('b2c', n)); return n === 1050 ? loja.pedido : pedidoDaLoja({ numero: n }); });
   t.mock.method(Api, 'loja', () => ({ gql: async (q, v) => { tags.push(...v.tags); return { tagsAdd: { userErrors: [] } }; }, checarUserErrors: () => {} }));
   const Protheus = stagingComMemoria({ cliente });
   const estado = { responder, cria };
   t.mock.method(Rest, 'incluirPedido', async (corpo) => {
     corpos.push(corpo);
+    if (aoChamar) aoChamar(Pg.linha('b2c', 1050));
     const ja = Protheus.pedidosErp[corpo.id_externo];
-    if (estado.cria && !corpo.simular && !ja) Protheus.pedidosErp[corpo.id_externo] = ['098765', corpo.cliente.cgc];
-    if (estado.responder) return estado.responder;
     const total = corpo.pedido.itens.reduce((s, i) => s + i.preco * i.quantidade, 0);
+    if (estado.cria && !corpo.simular && !ja) Protheus.pedidosErp[corpo.id_externo] = ['098765', corpo.cliente.cgc, estado.total ?? total];
+    if (estado.responder) return estado.responder;
     return { http: 200, erro: null, corpo: { status: ja ? 'JA_EXISTIA' : 'CRIADO', simulado: corpo.simular, pedido: corpo.simular ? '' : '98765',
       cliente: { codigo: '015432', loja: '01', criado: !cliente }, total, inconsistencias: [] } };
   });
@@ -142,7 +144,104 @@ test('dois ciclos ao mesmo tempo (reinício da API): só um manda', async (t) =>
   assert.equal(c.linha().status, 'confirmado');
 });
 
+// O pedido adotado depois passa pela mesma conferência de valor do criado na hora.
+test('pedido adotado com outro total no Protheus fica com o erro à vista', async (t) => {
+  const c = cena(t, { responder: semResposta, cria: true });
+  c.estado.total = 95;
+  await c.enviar();
+  c.linha().envio_em = minutosAtras(16);
+  await c.enviar();
+  assert.deepEqual([c.linha().status, c.linha().erro], ['confirmado',
+    'TOTAL: o pedido 098765 ficou com R$ 95.00 em itens no Protheus e o cliente pagou R$ 100.00: conferir']);
+});
+
+test('o Postgres cai na hora de confirmar: a rodada seguinte adota e não perde a diferença de total', async (t) => {
+  const c = cena(t, { cria: true, responder: { http: 200, erro: null, corpo: { status: 'CRIADO', simulado: false, pedido: '98765', total: 95 } } });
+  c.estado.total = 95;
+  const original = c.Pg.connectAndQuery;
+  c.Pg.connectAndQuery = async (sql, p) => {
+    if (p.st === 'confirmado' || /SET status = 'confirmado'/.test(sql)) throw new Error('banco fora');
+    return original(sql, p);
+  };
+  await c.enviar();
+  assert.equal(c.linha().status, 'aprovado');
+  c.Pg.connectAndQuery = original;
+  c.linha().envio_em = minutosAtras(16);
+  await c.enviar();
+  assert.equal(c.corpos.length, 1);
+  assert.equal(c.linha().status, 'confirmado');
+  assert.match(c.linha().erro, /^TOTAL: o pedido 098765/);
+});
+
+// A leitura da SC5 é suja (NOLOCK): o número pode ser de uma gravação que ainda vai ser desfeita.
+test('pedido na SC5 ainda sem itens gravados não é adotado', async (t) => {
+  const c = cena(t, { linha: { envio_em: minutosAtras(20), envio_resultado: 'incerto' } });
+  c.Protheus.pedidosErp[801050] = ['098765', DOC, null];
+  const r = await c.enviar();
+  assert.deepEqual([r.erros, c.corpos.length, c.linha().status, c.linha().envio_resultado], [1, 0, 'aprovado', 'incerto']);
+  assert.match(c.linha().erro, /pedido 098765 .*ainda sem itens/);
+});
+
+// Alguém volta a loja para simulação, ou a desliga, com um envio sem resposta em aberto.
+test('sem resposta e a loja volta para simulação: o pedido que nasceu é adotado, mesmo cancelado na loja', async (t) => {
+  for (const simulado_em of [null, new Date()]) {
+    const c = cena(t, { responder: semResposta, cria: true, linha: { simulado_em } });
+    await c.enviar();
+    const erro = c.linha().erro;
+    await c.enviar({ simular: true });                                       // dentro dos 15 minutos ninguém mexe
+    assert.deepEqual([c.linha().status, c.linha().erro], ['aprovado', erro]);
+    c.linha().envio_em = minutosAtras(16);
+    c.loja.pedido = pedidoDaLoja({ frete: 20, cancelado: '2026-12-18T12:00:00Z' });
+    await c.enviar({ simular: true });
+    assert.deepEqual([c.linha().status, c.linha().pedido_erp, c.corpos.length], ['confirmado', '098765', 1]);
+    t.mock.restoreAll();
+  }
+});
+
+test('sem resposta, o pedido não nasceu e a loja voltou para simulação: confere uma vez e simula', async (t) => {
+  const c = cena(t, { responder: semResposta });
+  await c.enviar();
+  c.linha().envio_em = minutosAtras(16);
+  const r = await c.enviar({ simular: true });
+  assert.deepEqual([r.simulados, c.linha().status, c.linha().envio_resultado, c.linha().erro], [1, 'aprovado', 'nao_criado', null]);
+  assert.equal((await c.enviar({ simular: true })).simulados, 0);
+});
+
+test('durante a chamada a linha já diz que não há confirmação: se a API parar ali, o alerta pega', async (t) => {
+  let durante;
+  const c = cena(t, { aoChamar: (l) => { durante = { ...l }; } });
+  await c.enviar();
+  assert.equal(durante.envio_resultado, 'enviando');
+  assert.match(durante.erro, /sem confirmação do Protheus/);
+  assert.equal(c.linha().erro, null);
+});
+
+// Reinício da API: a instância antiga ainda roda quando a nova começa.
+test('a rodada atrasada não desfaz o que a outra já confirmou nem tira da fila o que ela está mandando', async (t) => {
+  const cancelado = pedidoDaLoja({ frete: 20, cancelado: '2026-12-18T12:00:00Z' });
+  for (const feito of [{ status: 'confirmado', pedido_erp: '098765' }, { envio_resultado: 'enviando', envio_em: new Date() }]) {
+    for (const simular of [false, true]) {
+      const c = cena(t, { pedido: cancelado, aoLer: (l) => Object.assign(l, feito) });
+      const r = await c.enviar({ simular });
+      assert.deepEqual([c.linha().status, r.ignorados, c.Pg.logs.length], [feito.status || 'aprovado', 0, 0]);
+      t.mock.restoreAll();
+    }
+  }
+  const c = cena(t, { pedido: pedidoDaLoja({ frete: 21, itens: [] }), aoLer: (l) => Object.assign(l, { status: 'confirmado', erro: null }) });
+  await c.enviar();
+  assert.deepEqual([c.linha().status, c.linha().erro], ['confirmado', null]);
+});
+
 // ---------------------------------------------------------------- recusa e serviço fora
+test('erro 500 do Protheus: a mensagem dele aparece no pedido e no log', async (t) => {
+  const c = cena(t, { responder: { http: 500, erro: null, corpo: { status: 'ERRO', mensagem: 'falha ao gravar SC6' } } });
+  await c.enviar();
+  assert.equal(c.linha().envio_resultado, 'incerto');
+  assert.equal(c.linha().erro, 'resposta inesperada do Protheus (HTTP 500: falha ao gravar SC6): o pedido pode ter sido criado. ' +
+    'A intranet confere lá depois de 15 minutos, antes de mandar de novo');
+  assert.ok(c.Pg.logs.some((l) => /HTTP 500: falha ao gravar SC6/.test(l.detalhe)));
+});
+
 test('recusado: fica aprovado com o motivo, e o ciclo só tenta de novo depois de 1 hora', async (t) => {
   const c = cena(t, { responder: recusa });
   const r = await c.enviar();
@@ -191,18 +290,39 @@ test('simulação no Protheus, quando ligada: manda simular = true e guarda a re
   assert.match(c.Pg.logs.find((l) => l.acao === 'simulado').detalhe, /o Protheus aceitou/);
 });
 
-test('simulação sem resposta não fala em pedido criado: nada foi gravado', async (t) => {
-  const c = cena(t, { responder: semResposta });
-  await c.enviar({ simular: true, simularErp: true });
-  assert.equal(c.linha().erro, 'simulação: sem resposta do Protheus');
-  assert.equal(c.linha().envio_resultado, null);
+// O Protheus responde 500 também quando a simulação deixou registro gravado: repetir a cada
+// 10 minutos deixaria um por rodada.
+test('simulação sem resposta ou com erro 500 não se repete sozinha', async (t) => {
+  const erro500 = { http: 500, erro: null, corpo: { status: 'ERRO', mensagem: 'a simulação deixou registro gravado' } };
+  for (const [responder, causa] of [[semResposta, 'sem resposta do Protheus'],
+    [erro500, 'resposta inesperada do Protheus (HTTP 500: a simulação deixou registro gravado)']]) {
+    const c = cena(t, { responder });
+    const simular = (opc) => c.enviar({ simular: true, simularErp: true, ...opc });
+    await simular();
+    assert.equal(c.linha().erro, `simulação: ${causa}. Não se repete sozinha: conferir no Protheus se ficou algo gravado`);
+    c.linha().envio_em = minutosAtras(600);
+    await simular();
+    assert.equal(c.corpos.length, 1);
+    await simular({ manual: true });
+    assert.equal(c.corpos.length, 2);
+    Object.assign(c.estado, { responder: null, cria: true });
+    await c.enviar();                                                        // no envio real ela não segura nada
+    assert.equal(c.linha().status, 'confirmado');
+    t.mock.restoreAll();
+  }
 });
 
-test('simulação recusada pelo Protheus mostra o motivo e é repetida', async (t) => {
+test('simulação recusada pelo Protheus mostra o motivo e é repetida depois de 1 hora', async (t) => {
   const c = cena(t, { responder: recusa });
-  const r = await c.enviar({ simular: true, simularErp: true });
+  const simular = (opc) => c.enviar({ simular: true, simularErp: true, ...opc });
+  const r = await simular();
   assert.deepEqual([r.simulados, r.erros, c.linha().simulado_em], [0, 1, null]);
   assert.match(c.linha().erro, /^simulação: C5_VEND1: vendedor bloqueado/);
+  await simular();
+  assert.equal(c.corpos.length, 1);
+  c.linha().envio_em = minutosAtras(61);
+  await simular();
+  assert.equal(c.corpos.length, 2);
 });
 
 // ---------------------------------------------------------------- mudou depois de aprovado

@@ -275,8 +275,9 @@ async function montar({ Protheus }, pedido, { loja = 'b2b', corte = null } = {})
     }
     if (prod.bloqueados.length) impedimentos.push(`produto(s) bloqueado(s) no Protheus: ${prod.bloqueados.join(', ')}`);
     const novo = cadastro?.cliente;
-    const comprador = cliente?.achou ? cliente : { uf: novo?.uf, suframa: novo?.suframa, contribuinte: !!novo?.ie };
-    // Cliente novo sem UF já para por falta de cadastro.
+    const comprador = cliente?.achou ? cliente : { uf: novo?.uf, suframa: novo?.suframa, contribuinte: !!String(novo?.ie || '').replace(/\D/g, '') };
+    // IE "ISENTO" é não contribuinte, como no Protheus. Cliente novo sem UF já para por falta
+    // de cadastro.
     if (b2c && (cliente?.achou || comprador.uf)) impedimentos.push(...porTes(lido.itens, prod.dados, comprador));
   }
   // Linha sem SKU ou leitura cortada já explicam a diferença de total.
