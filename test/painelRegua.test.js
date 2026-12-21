@@ -136,7 +136,10 @@ test('card movido para outro pipe conta como mudança de fase e troca de pipe', 
 });
 
 // ---------- confirmação do card que sumiu ----------
-const resolver = (ciclo, resposta) => Regua.resolverSumido({ ciclo, resposta, alvos: new Set(['10']), em: L2 });
+const resolver = (ciclo, resposta) => {
+  const r = Regua.resolverSumido({ ciclo, resposta, alvos: new Set(['10']), em: L2 });
+  return { ...r, evento: r.eventos.at(-1) || null };
+};
 
 test('sumido e concluído no Pipefy: vale a data de conclusão de lá', () => {
   const [c] = lido(card('1'));
@@ -181,6 +184,45 @@ test('sumido que continua aberto: no painel segue aberto, em pipe de fora sai da
   assert.equal(fora.ciclo.situacao, 'FORA');
   assert.equal(fora.evento.tipo, 'SAIU');
   assert.equal(fora.evento.para, 'FORA');
+});
+
+test('expirou e foi concluído entre duas leituras: o atraso também conta, na data do vencimento', () => {
+  const [c] = lido(card('1', { due_date: '2026-12-10T10:00:00Z' }));
+  const r = resolver(c, { card: { id: '1', done: true, finished_at: '2026-12-10T11:30:00Z', due_date: '2026-12-10T10:00:00Z', pipe: { id: '10' } }, erro: null });
+  assert.deepEqual(tipos(r), ['EXPIROU', 'CONCLUIU']);
+  assert.equal(r.eventos[0].em, '2026-12-10T10:00:00.000Z');
+  assert.equal(r.ciclo.expirou_em, '2026-12-10T10:00:00.000Z');
+  assert.deepEqual(r.ciclo.expirou_resp, ['João']);
+  const [jaExpirado] = lido(card('1', { expired: true }));
+  assert.deepEqual(tipos(resolver(jaExpirado, { card: { id: '1', done: true, finished_at: '2026-12-10T11:30:00Z', expired: true, pipe: { id: '10' } }, erro: null })), ['CONCLUIU']);
+});
+
+test('trocou de mão antes de concluir: a conclusão é de quem ficou com o card', () => {
+  const [c] = lido(card('1'));
+  const pronto = (nomes) => ({ card: { id: '1', done: true, finished_at: '2026-12-10T11:00:00Z', pipe: { id: '10' }, assignees: nomes.map(name => ({ name })) }, erro: null });
+  const r = resolver(c, pronto(['Maria']));
+  assert.deepEqual(tipos(r), ['MUDOU_RESP', 'CONCLUIU']);
+  assert.deepEqual([r.eventos[0].de, r.eventos[0].para], [['João'], ['Maria']]);
+  assert.deepEqual(r.evento.responsaveis, ['Maria']);
+  assert.deepEqual(r.ciclo.responsaveis, ['Maria']);
+  const vazio = resolver(c, pronto([]));
+  assert.deepEqual(tipos(vazio), ['CONCLUIU']);
+  assert.deepEqual(vazio.ciclo.responsaveis, ['João'], 'resposta sem responsável não apaga quem era');
+});
+
+test('prorrogar o vencimento de um card atrasado não cria atraso novo para quem prorrogou', () => {
+  const comJoao = lido(card('1', { late: true, expired: true }));
+  const r = comparar([card('1', { late: true, assignees: [{ name: 'Maria' }] })], comJoao, L2);
+  assert.deepEqual(tipos(r), ['MUDOU_RESP']);
+  assert.equal(r.ciclos[0].atrasado, true);
+});
+
+test('renomear a fase no Pipefy não conta como card que andou nem como atraso novo', () => {
+  const antes = lido(card('1', { late: true, faseId: '500' }));
+  const r = comparar([card('1', { late: true, faseId: '500', fase: 'Triagem inicial' })], antes, L2);
+  assert.deepEqual(tipos(r), []);
+  assert.equal(r.ciclos[0].fase, 'Triagem inicial');
+  assert.deepEqual(tipos(comparar([card('1', { faseId: '501' })], antes, L2)), ['MUDOU_FASE'], 'fase homônima é outra fase');
 });
 
 // ---------- foto do dia ----------

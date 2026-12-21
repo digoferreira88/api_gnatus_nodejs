@@ -41,6 +41,10 @@ function horaQueExpirou(c, lidoEm) {
   return new Date(Math.max(ms(c.due_date), ms(c.createdAt))).toISOString();
 }
 
+// A fase é a mesma se o id for o mesmo: renomear a fase no Pipefy não move card
+const outraFase = (antes, faseId, fase) =>
+  (antes.fase_id && faseId ? trim(antes.fase_id) !== faseId : trim(antes.fase) !== fase);
+
 // O que mudou no pipe entre a leitura gravada (`anteriores`, linhas de
 // tab_painel_card_ciclo) e a de agora (`cards`, só os abertos).
 function compararPipe({ pipeId, lidoEm, inicio, cards, anteriores }) {
@@ -57,12 +61,12 @@ function compararPipe({ pipeId, lidoEm, inicio, cards, anteriores }) {
     if (antes && ms(antes.visto_em) >= lidoEm.getTime()) continue;
 
     const resp = nomesDe(c);
-    const fase = trim(c.fase);
+    const fase = trim(c.fase), faseId = trim(c.faseId) || null;
     const sit = situacaoDe(c, lidoEm);
     const add = (tipo, em, de = null, para = null) =>
       eventos.push({ card_id: id, pipe_id: pipeId, tipo, em, de, para, responsaveis: resp });
 
-    const mudouFase = !!antes && (trim(antes.fase) !== fase || trim(antes.pipe_id) !== pipeId);
+    const mudouFase = !!antes && (outraFase(antes, faseId, fase) || trim(antes.pipe_id) !== pipeId);
     if (!antes) add('ENTROU', iso(c.createdAt), null, fase);
     else if (antes.situacao !== 'ABERTO') add('VOLTOU', lidoEm.toISOString(), antes.situacao, fase);
     if (mudouFase) add('MUDOU_FASE', horaDaFase(c, antes, lidoEm), trim(antes.fase), fase);
@@ -71,16 +75,18 @@ function compararPipe({ pipeId, lidoEm, inicio, cards, anteriores }) {
     }
 
     const ciclo = {
-      card_id: id, pipe_id: pipeId, titulo: trim(c.title).slice(0, 300), fase, responsaveis: resp,
+      card_id: id, pipe_id: pipeId, titulo: trim(c.title).slice(0, 300), fase, fase_id: faseId, responsaveis: resp,
       vencimento: iso(c.due_date), criado_em: iso(c.createdAt), situacao: 'ABERTO',
-      atrasado: sit === 'ATRASADO', expirado: sit === 'EXPIRADO',
+      atrasado: sit === 'ATRASADO', expirado: sit === 'EXPIRADO', fase_vencida: c.late === true,
       atrasou_em: iso(antes?.atrasou_em), atrasou_resp: antes?.atrasou_resp || null,
       expirou_em: iso(antes?.expirou_em), expirou_resp: antes?.expirou_resp || null,
       sumiu_em: null, concluido_em: null, concluido_no_prazo: null, encerrado_em: null,
       origem: antes?.origem || 'LEITURA', visto_em: lidoEm.toISOString()
     };
-    // O prazo é da fase: atrasar de novo em outra fase é outro atraso
-    if (ciclo.atrasado && (!antes?.atrasado || mudouFase)) {
+    // O prazo é da fase: atrasar de novo em outra fase é outro atraso. Compara com o
+    // sinal da fase, não com `atrasado`: prorrogar o vencimento de um card expirado
+    // o traz de volta a atrasado, e isso não é atraso novo.
+    if (ciclo.atrasado && (!antes?.fase_vencida || mudouFase)) {
       const em = lidoEm.toISOString();
       add('ATRASOU', em, null, fase);
       if (!ciclo.atrasou_em) { ciclo.atrasou_em = em; ciclo.atrasou_resp = resp; }
@@ -102,16 +108,22 @@ function compararPipe({ pipeId, lidoEm, inicio, cards, anteriores }) {
 
 const NAO_EXISTE = /couldn'?t find|not[ _]found|n[ãa]o encontrad/i;
 
+// Card concluído em `fim`: quando passou do vencimento, ou null se fechou no prazo
+function horaDoVencimento(c, fim) {
+  if (c.due_date && ms(c.due_date) < ms(fim)) return new Date(Math.max(ms(c.due_date), ms(c.createdAt))).toISOString();
+  return c.expired === true ? fim : null;
+}
+
 // O card sumiu da leitura: o que o Pipefy diz dele. `alvos` = pipes do painel.
 function resolverSumido({ ciclo, resposta, alvos, em }) {
   const agora = em.toISOString();
   const { card, erro } = resposta;
-  const encerrar = (situacao, extra = {}) => ({
-    ciclo: { ...ciclo, situacao, sumiu_em: null, encerrado_em: agora, ...extra },
-    evento: {
-      card_id: trim(ciclo.card_id), pipe_id: trim(ciclo.pipe_id), tipo: 'SAIU', em: agora,
-      de: trim(ciclo.fase), para: situacao, responsaveis: ciclo.responsaveis || []
-    }
+  const antes = ciclo.responsaveis || [];
+  const evento = (tipo, quando, de, para, responsaveis) =>
+    ({ card_id: trim(ciclo.card_id), pipe_id: trim(ciclo.pipe_id), tipo, em: quando, de, para, responsaveis });
+  const encerrar = (situacao) => ({
+    ciclo: { ...ciclo, situacao, sumiu_em: null, encerrado_em: agora },
+    eventos: [evento('SAIU', agora, trim(ciclo.fase), situacao, antes)]
   });
 
   if (!card) return encerrar(NAO_EXISTE.test(erro || '') ? 'EXCLUIDO' : 'SAIU');
@@ -119,14 +131,25 @@ function resolverSumido({ ciclo, resposta, alvos, em }) {
     const fim = iso(card.finished_at) || agora;
     const venc = card.due_date || ciclo.vencimento;
     const fase = trim(card.current_phase?.name) || trim(ciclo.fase);
-    const r = encerrar('CONCLUIDO', {
-      fase, concluido_em: fim, encerrado_em: fim,
-      concluido_no_prazo: !(ciclo.expirado || card.expired === true || (venc && ms(venc) < ms(fim)))
-    });
-    return { ciclo: r.ciclo, evento: { ...r.evento, tipo: 'CONCLUIU', em: fim, para: fase } };
+    const informados = nomesDe(card);
+    const resp = informados.length ? informados : antes;   // o card pode ter mudado de mão antes de fechar
+    const expirou = ciclo.expirado ? null : horaDoVencimento({ ...card, due_date: venc, createdAt: ciclo.criado_em }, fim);
+    const eventos = [];
+    if (!mesmaLista(antes, resp)) eventos.push(evento('MUDOU_RESP', fim, antes, resp, resp));
+    if (expirou) eventos.push(evento('EXPIROU', expirou, null, trim(ciclo.fase), resp));
+    eventos.push(evento('CONCLUIU', fim, trim(ciclo.fase), fase, resp));
+    return {
+      ciclo: {
+        ...ciclo, situacao: 'CONCLUIDO', sumiu_em: null, fase, fase_id: trim(card.current_phase?.id) || null, responsaveis: resp,
+        vencimento: iso(venc), expirado: ciclo.expirado || !!expirou,
+        expirou_em: iso(ciclo.expirou_em) || expirou, expirou_resp: ciclo.expirou_resp || (expirou ? resp : null),
+        concluido_em: fim, encerrado_em: fim, concluido_no_prazo: !ciclo.expirado && !expirou
+      },
+      eventos
+    };
   }
   // Mudou de lugar no meio da leitura: a próxima pega
-  if (alvos.has(trim(card.pipe?.id))) return { ciclo: { ...ciclo, sumiu_em: null }, evento: null };
+  if (alvos.has(trim(card.pipe?.id))) return { ciclo: { ...ciclo, sumiu_em: null }, eventos: [] };
   return encerrar('FORA');
 }
 
@@ -136,13 +159,13 @@ function cicloConcluido({ card: c, pipeId, em }) {
   const resp = nomesDe(c);
   const fase = trim(c.current_phase?.name);
   const fim = iso(c.finished_at) || iso(c.updated_at) || em.toISOString();
-  const expirou = c.due_date && ms(c.due_date) < ms(fim)
-    ? new Date(Math.max(ms(c.due_date), ms(c.createdAt))).toISOString() : c.expired === true ? fim : null;
+  const expirou = horaDoVencimento(c, fim);
   const ev = (tipo, quando, para) => ({ card_id: trim(c.id), pipe_id: pipeId, tipo, em: quando, de: null, para, responsaveis: resp });
   return {
     ciclo: {
-      card_id: trim(c.id), pipe_id: pipeId, titulo: trim(c.title).slice(0, 300), fase, responsaveis: resp,
-      vencimento: iso(c.due_date), criado_em: iso(c.createdAt), situacao: 'CONCLUIDO', atrasado: false, expirado: !!expirou,
+      card_id: trim(c.id), pipe_id: pipeId, titulo: trim(c.title).slice(0, 300), fase, fase_id: trim(c.current_phase?.id) || null, responsaveis: resp,
+      vencimento: iso(c.due_date), criado_em: iso(c.createdAt), situacao: 'CONCLUIDO',
+      atrasado: false, expirado: !!expirou, fase_vencida: false,
       atrasou_em: null, atrasou_resp: null, expirou_em: expirou, expirou_resp: expirou ? resp : null,
       sumiu_em: null, concluido_em: fim, concluido_no_prazo: !expirou, encerrado_em: fim, origem: 'CARGA', visto_em: em.toISOString()
     },

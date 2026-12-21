@@ -14,7 +14,7 @@
 const Regua = require('../services/painelRegua');
 
 const CAMPOS = `id title due_date late expired createdAt updated_at finished_at done
-  assignees { name } current_phase { name }`;
+  assignees { name } current_phase { id name }`;
 const PAGINA = `pageInfo { hasNextPage endCursor } edges { node { ${CAMPOS} } }`;
 const OPERADORES = ['gte', 'gt'];
 

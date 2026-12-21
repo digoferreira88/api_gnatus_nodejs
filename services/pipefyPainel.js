@@ -143,13 +143,13 @@ async function cardsAbertosDoPipe(pipe, cont) {
     if (fase.done) continue;
     let edges = fase.cards?.edges || [];
     let pageInfo = fase.cards?.pageInfo;
-    edges.forEach(e => cards.push({ ...e.node, fase: fase.name }));
+    edges.forEach(e => cards.push({ ...e.node, fase: fase.name, faseId: fase.id }));
     while (pageInfo?.hasNextPage) {
       const pg = await gql(`query($f: ID!, $a: String) { phase(id: $f) {
         cards(first: 50, after: $a) { pageInfo { hasNextPage endCursor } edges { node { ${CARD_FIELDS()} } } }
       } }`, { f: fase.id, a: pageInfo.endCursor }, cont);
       edges = pg.phase?.cards?.edges || [];
-      edges.forEach(e => cards.push({ ...e.node, fase: fase.name }));
+      edges.forEach(e => cards.push({ ...e.node, fase: fase.name, faseId: fase.id }));
       pageInfo = pg.phase?.cards?.pageInfo;
     }
   }
@@ -183,7 +183,7 @@ async function consultarCards(ids, cont) {
     const bloco = validos.slice(i, i + CARDS_POR_CONSULTA);
     try {
       const { data, errors } = await gqlParcial(`{ ${bloco.map(id => `c${id}: card(id: ${id}) {
-        id done finished_at expired due_date current_phase { name } pipe { id } }`).join('\n')} }`, undefined, cont);
+        id done finished_at expired due_date assignees { name } current_phase { id name } pipe { id } }`).join('\n')} }`, undefined, cont);
       const erroDe = new Map(errors.filter(e => e.path?.length).map(e => [String(e.path[0]), String(e.message)]));
       for (const id of bloco) {
         const card = data[`c${id}`] || null, erro = erroDe.get(`c${id}`) || null;

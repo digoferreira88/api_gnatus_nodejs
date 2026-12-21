@@ -29,12 +29,14 @@ CREATE TABLE IF NOT EXISTS tab_painel_card_ciclo (
   pipe_id            VARCHAR(20) NOT NULL,
   titulo             TEXT,
   fase               VARCHAR(200),
+  fase_id            VARCHAR(20),                            -- quem diz se mudou de fase (o nome pode ser trocado)
   responsaveis       TEXT[]      NOT NULL DEFAULT '{}',
   vencimento         TIMESTAMPTZ,
   criado_em          TIMESTAMPTZ NOT NULL,
   situacao           VARCHAR(12) NOT NULL DEFAULT 'ABERTO',  -- ABERTO | CONCLUIDO | EXCLUIDO | SAIU | FORA
   atrasado           BOOLEAN     NOT NULL DEFAULT FALSE,     -- na última leitura
   expirado           BOOLEAN     NOT NULL DEFAULT FALSE,     -- na última leitura
+  fase_vencida       BOOLEAN     NOT NULL DEFAULT FALSE,     -- card.late, mesmo se já expirado
   atrasou_em         TIMESTAMPTZ,                            -- primeira vez
   atrasou_resp       TEXT[],                                 -- com quem estava
   expirou_em         TIMESTAMPTZ,

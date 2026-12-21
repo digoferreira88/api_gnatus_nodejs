@@ -21,7 +21,7 @@ const emFila = (Pg, fn) => Pg.withTransaction(async (cli) => {
   return fn(cli);
 });
 
-const COLUNAS = ['pipe_id', 'titulo', 'fase', 'responsaveis', 'vencimento', 'criado_em', 'situacao', 'atrasado', 'expirado',
+const COLUNAS = ['pipe_id', 'titulo', 'fase', 'fase_id', 'responsaveis', 'vencimento', 'criado_em', 'situacao', 'atrasado', 'expirado', 'fase_vencida',
   'atrasou_em', 'atrasou_resp', 'expirou_em', 'expirou_resp', 'sumiu_em', 'concluido_em', 'concluido_no_prazo',
   'encerrado_em', 'origem', 'visto_em'];
 
@@ -79,9 +79,9 @@ async function confirmarSumidos(Pg, { alvos, em, consultar }) {
       if (!resposta) { total.pendentes++; continue; }
       const r = Regua.resolverSumido({ ciclo, resposta, alvos: conjunto, em });
       ciclos.push(r.ciclo);
-      if (!r.evento) continue;
-      eventos.push(r.evento);
-      if (r.evento.tipo === 'CONCLUIU') total.concluidos++; else total.sairam++;
+      eventos.push(...r.eventos);
+      if (r.ciclo.situacao === 'CONCLUIDO') total.concluidos++;
+      else if (r.ciclo.situacao !== 'ABERTO') total.sairam++;
     }
     await gravarCiclos(cli, ciclos);
     await gravarEventos(cli, eventos);

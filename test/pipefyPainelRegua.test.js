@@ -26,13 +26,13 @@ async function fetchFalso(_url, { body }) {
   if (query.includes('pipe(id: $id)')) {
     const cards = pipefy.pipes[variables.id];
     if (cards === 'ERRO') return responder({ errors: [{ message: 'fora do ar' }] });
-    return responder({ data: { pipe: { phases: [{ id: 'f1', name: 'Triagem', done: false, cards_count: cards.length, cards: pagina(cards) }] } } });
+    return responder({ data: { pipe: { phases: [{ id: 'f1', name: pipefy.nomeFase || 'Triagem', done: false, cards_count: cards.length, cards: pagina(cards) }] } } });
   }
   if (pipefy.quedaNaConsulta) return responder({}, 500);
   const data = {}, errors = [];
   for (const [, alias, id] of query.matchAll(/(\w+): card\(id: (\d+)\)/g)) {
     const r = pipefy.cards[id];
-    data[alias] = typeof r === 'string' ? null : r;
+    data[alias] = typeof r === 'string' ? null : query.includes('assignees') ? r : { ...r, assignees: undefined };
     if (typeof r === 'string') errors.push({ message: r, path: [alias] });
   }
   return responder({ data, ...(errors.length ? { errors } : {}) });
@@ -118,6 +118,19 @@ test('pipe desmarcado na configuração sai da conta sem virar concluído', op, 
   await sql(`INSERT INTO tab_painel_pipe (pipe_id, nome, considerar) VALUES ('20', 'Pipe 20', FALSE)`);
   await Painel.sincronizar(Pg);
   assert.equal((await situacoes())['5'], 'FORA');
+});
+
+test('fase renomeada no Pipefy não gera movimento, e quem concluiu vem da consulta', op, async () => {
+  await sql('TRUNCATE tab_painel_card_ciclo, tab_painel_card_evento');
+  pipefy.pipes = { 10: [card('31'), card('32')] };
+  await Painel.sincronizar(Pg);
+  pipefy.nomeFase = 'Triagem inicial';
+  pipefy.pipes = { 10: [card('31')] };
+  pipefy.cards = { 32: { ...concluido('32'), assignees: [{ name: 'Maria' }] } };
+  await Painel.sincronizar(Pg);
+  const e = await sql(`SELECT tipo, card_id, responsaveis FROM tab_painel_card_evento WHERE tipo <> 'ENTROU' ORDER BY id`);
+  assert.deepEqual(e.map(x => `${x.card_id} ${x.tipo} ${x.responsaveis}`), ['32 MUDOU_RESP Maria', '32 CONCLUIU Maria']);
+  assert.equal((await sql(`SELECT fase FROM tab_painel_card_ciclo WHERE card_id = '31'`))[0].fase, 'Triagem inicial');
 });
 
 test('consulta vai em blocos de 30 cards por chamada', op, async () => {
