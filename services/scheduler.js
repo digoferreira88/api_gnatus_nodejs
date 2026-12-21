@@ -96,7 +96,7 @@ async function buscarTitulos(Protheus, deltaDias, mode = 'exato', deltaMax = nul
 }
 
 // Pega telefone do SA1: prefere celular (DDDCEL), fallback fixo (DDD+TEL).
-// O A1_DDDCEL no Protheus geralmente vem com 0 a esquerda — strip.
+// O DDD (A1_DDD e A1_DDDCEL) pode vir com 0 a esquerda no Protheus ("017") — strip.
 function extrairTelefone(row, suri) {
   const dddCel = String(row.dddcel || '').replace(/\D/g, '').replace(/^0+/, '');
   if (dddCel) {
@@ -104,7 +104,7 @@ function extrairTelefone(row, suri) {
     if (phone) return phone;
   }
   // fallback
-  const ddd = String(row.ddd || '').replace(/\D/g, '');
+  const ddd = String(row.ddd || '').replace(/\D/g, '').replace(/^0+/, '');
   const tel = String(row.tel_fixo || '').replace(/\D/g, '');
   if (ddd && tel) return suri.normalizePhone(ddd + tel);
   if (tel) return suri.normalizePhone(tel);

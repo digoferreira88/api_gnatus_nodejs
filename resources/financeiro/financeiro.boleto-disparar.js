@@ -239,8 +239,10 @@ module.exports = (app) => ({
                    RTRIM(sa1.A1_MUN) municipio, RTRIM(sa1.A1_EST) uf, RTRIM(sa1.A1_CEP) cep
               FROM SA1010 sa1 WITH (NOLOCK)
              WHERE sa1.D_E_L_E_T_ <> '*' AND (${ors})`, p);
+          // A1_DDD pode vir com zero a esquerda ("017"): sem tirar, o telefone fica
+          // invalido para a Suri e o WhatsApp nao sai.
           sa1.forEach(s => contatoMap.set(`${trim(s.cod)}|${trim(s.loja)}`, {
-            email: trim(s.email), telefone: `${trim(s.ddd)}${trim(s.tel)}`,
+            email: trim(s.email), telefone: `${trim(s.ddd).replace(/^0+/, '')}${trim(s.tel)}`,
             nome: trim(s.nome), cgc: trim(s.cgc),
             endereco: trim(s.endereco), bairro: trim(s.bairro),
             municipio: trim(s.municipio), uf: trim(s.uf), cep: trim(s.cep)

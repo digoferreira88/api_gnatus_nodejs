@@ -75,20 +75,20 @@ const sanitize = (arr) => (Array.isArray(arr) ? arr : []).map(v => {
 
 // Normaliza telefone BR pra formato 55DDDNUMERO (so digitos).
 // Aceita "(17) 99999-9999", "17 99999-9999", "5517999999999" etc.
-// Retorna null se invalido (menos de 10 ou mais de 13 digitos uteis).
+// Retorna null se invalido.
 function normalizePhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return null;
 
   let phone = digits;
   if (phone.startsWith('00')) phone = phone.slice(2);     // 0055... -> 55...
-  if (!phone.startsWith('55')) phone = '55' + phone;      // adiciona DDI Brasil
 
-  // Apos o '55': DDD (2) + numero (8 fixo ou 9 movel) = 10 ou 11 digitos
-  const local = phone.slice(2);
-  if (local.length < 10 || local.length > 11) return null;
-
-  return phone;
+  // DDD (2) + numero (8 fixo ou 9 movel) = 10 ou 11 digitos; com o DDI, 12 ou 13.
+  // Quem diz se falta o DDI e o TAMANHO: 55 tambem e DDD (RS), entao "comeca
+  // com 55" nao basta.
+  if (phone.length === 10 || phone.length === 11) return '55' + phone;
+  if ((phone.length === 12 || phone.length === 13) && phone.startsWith('55')) return phone;
+  return null;
 }
 
 async function enviarTemplate({ phone, tipo, parameters }) {
