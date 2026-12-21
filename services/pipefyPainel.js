@@ -15,6 +15,12 @@
 //   Espelho vazio (1º acesso depois do deploy): obterSnapshot faz UMA leitura.
 //   Pipe que falha numa leitura mantém os cards da leitura anterior.
 //
+// CICLO DOS CARDS (migration 161, services/painelReguaGravar.js) — a cada leitura
+// fica gravado o que aconteceu com cada card criado desde a data de início dos
+// avisos: mudou de fase, atrasou, expirou, foi concluído. Card que some da leitura é
+// confirmado no Pipefy (1 chamada a cada 30). Falha aqui só vai para o log: o
+// painel não depende disto.
+//
 // CONFIG NO BANCO (migration 97, tela /gerencia/painel-vista/config):
 //   tab_painel_pipe          pipe considerar true/false (sem linha = considera —
 //                            pipe novo entra sozinho no painel)
@@ -40,6 +46,7 @@
 // services/scheduler.js (CRON_PAINEL_PIPEFY).
 
 const Metrica = require('./pipefyMetrica');
+const Regua = require('./painelReguaGravar');
 const trim = (v) => String(v == null ? '' : v).trim();
 
 const TOKEN = () => trim(process.env.PIPEFY_TOKEN);
@@ -53,7 +60,7 @@ const TABELA_GESTORES = () => trim(process.env.PIPEFY_TABELA_GESTORES || 'ri_r5x
 const disponivel = () => !!TOKEN();
 
 // `cont` (opcional) soma as chamadas de uma leitura, pra gravar o custo dela
-async function gql(query, variables, cont) {
+async function chamar(query, variables, cont) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 30000);
   try {
@@ -66,12 +73,24 @@ async function gql(query, variables, cont) {
       signal: ctrl.signal
     });
     clearTimeout(timer);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.errors) {
-      throw new Error(`Pipefy: ${j.errors ? j.errors.map(e => e.message).join('; ') : `HTTP ${r.status}`}`);
-    }
-    return j.data;
+    return { ok: r.ok, status: r.status, j: await r.json().catch(() => ({})) };
   } catch (e) { clearTimeout(timer); throw e; }
+}
+
+const falha = ({ status, j }) =>
+  new Error(`Pipefy: ${j.errors ? j.errors.map(e => e.message).join('; ') : `HTTP ${status}`}`);
+
+async function gql(query, variables, cont) {
+  const r = await chamar(query, variables, cont);
+  if (!r.ok || r.j.errors) throw falha(r);
+  return r.j.data;
+}
+
+// Para consulta de vários registros: um que falhe não perde os outros
+async function gqlParcial(query, variables, cont) {
+  const r = await chamar(query, variables, cont);
+  if (!r.ok || !r.j.data) throw falha(r);
+  return { data: r.j.data, errors: r.j.errors || [] };
 }
 
 // Lista leve de pipes da org: id, nome, abertos estimados (1 chamada)
@@ -150,6 +169,31 @@ async function cardsComFallback(pipe, cont) {
     }
     throw e;
   }
+}
+
+// Situação atual de cards que sumiram da leitura: id -> { card, erro }. Só entra no
+// resultado quem teve resposta definitiva; erro passageiro fica para a próxima.
+const CARDS_POR_CONSULTA = 30;
+const DEFINITIVO = /couldn'?t find|not[ _]found|n[ãa]o encontrad|permission|permiss[ãa]o|denied|not authorized/i;
+
+async function consultarCards(ids, cont) {
+  const respostas = new Map();
+  const validos = ids.map(trim).filter(id => /^\d+$/.test(id));
+  for (let i = 0; i < validos.length; i += CARDS_POR_CONSULTA) {
+    const bloco = validos.slice(i, i + CARDS_POR_CONSULTA);
+    try {
+      const { data, errors } = await gqlParcial(`{ ${bloco.map(id => `c${id}: card(id: ${id}) {
+        id done finished_at expired due_date current_phase { name } pipe { id } }`).join('\n')} }`, undefined, cont);
+      const erroDe = new Map(errors.filter(e => e.path?.length).map(e => [String(e.path[0]), String(e.message)]));
+      for (const id of bloco) {
+        const card = data[`c${id}`] || null, erro = erroDe.get(`c${id}`) || null;
+        if (card || DEFINITIVO.test(erro || '')) respostas.set(id, { card, erro });
+      }
+    } catch (e) {
+      console.warn(`[pipefy-painel] ${bloco.length} card(s) a confirmar ficam para a próxima leitura: ${e.message}`);
+    }
+  }
+  return respostas;
 }
 
 function montarSnapshot(pipesBrutos, cfg, ext) {
@@ -394,7 +438,17 @@ async function lerEGravarPipe(Pg, pipe, cont) {
   const lidoEm = new Date();
   // pipe sem card aberto (pela contagem da org) não gasta chamada
   const cards = pipe.abertosEstimados === 0 ? [] : await cardsComFallback(pipe, cont);
-  return gravarCardsDoPipe(Pg, pipe.id, cards, lidoEm);
+  const n = await gravarCardsDoPipe(Pg, pipe.id, cards, lidoEm);
+  await semDerrubar('ciclo do pipe', () => Regua.registrarPipe(Pg, { pipeId: pipe.id, lidoEm, cards }));
+  return n;
+}
+
+// O ciclo dos cards é um extra da leitura: falhou, avisa no log e segue
+async function semDerrubar(oque, fn) {
+  try { return await fn(); } catch (e) {
+    console.warn(`[pipefy-painel] ${oque} nao gravado (migration 161?): ${e.message}`);
+    return null;
+  }
 }
 
 async function marcarErroPipe(Pg, pipeId, msg) {
@@ -444,6 +498,14 @@ async function executarSincronia(Pg, origem) {
     await lerGestoresPipefy(cont).then(regs => gravarGestores(Pg, regs)).catch(e =>
       console.warn('[pipefy-painel] database GESTORES nao lida:', e.message));
 
+    // Quem sumiu da leitura foi concluído, apagado ou mudou de pipe? (gasta chamada:
+    // antes de fechar o custo da leitura)
+    const em = new Date();
+    await semDerrubar('saida dos pipes', () => Regua.encerrarForaDoPainel(Pg, { alvos: alvos.map(p => p.id), em }));
+    const regua = await semDerrubar('confirmacao dos cards', () => Regua.confirmarSumidos(Pg, {
+      alvos: alvos.map(p => p.id), em, consultar: (ids) => consultarCards(ids, cont)
+    }));
+
     await Pg.connectAndQuery(`
       UPDATE tab_painel_pipefy_sync
          SET fim = NOW(), requisicoes = @req, pipes = @pipes, cards = @cards,
@@ -457,8 +519,11 @@ async function executarSincronia(Pg, origem) {
       const snap = await montarDoBanco(Pg);
       await gravarHistorico(Pg, snap).catch(e =>
         console.warn('[pipefy-painel] historico nao gravado (migration 137?):', e.message));
+      await semDerrubar('fila do dia', () => Regua.gravarFoto(Pg, {
+        setorPorUsuario: cfg.setorPorUsuario, nomePipe: new Map(alvos.map(p => [p.id, p.nome]))
+      }));
     }
-    return { requisicoes: cont.n, pipes: alvos.length, cards, pipesComErro: comErro };
+    return { requisicoes: cont.n, pipes: alvos.length, cards, pipesComErro: comErro, ciclo: regua };
   } catch (e) {
     await Pg.connectAndQuery(
       `UPDATE tab_painel_pipefy_sync SET fim = NOW(), requisicoes = @req, erro = @msg WHERE id = @id`,
@@ -670,5 +735,5 @@ function paraTv(snap) {
 
 module.exports = {
   disponivel, obterSnapshot, listarPipesOrg, listarPipesEspelho, invalidarCache, lerHistorico, paraTv,
-  sincronizar, lerPipeAgora, definirAgenda, lerGestoresAgora
+  sincronizar, lerPipeAgora, definirAgenda, lerGestoresAgora, gql, consultarCards
 };
