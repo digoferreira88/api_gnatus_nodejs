@@ -89,6 +89,21 @@ async function confirmarSumidos(Pg, { alvos, em, consultar }) {
   return total;
 }
 
+// Cards já concluídos que a leitura nunca viu abertos (scripts/painel-regua-carga.js).
+// Card que já está no ciclo não é tocado. Devolve quantos entraram.
+async function registrarConcluidos(Pg, pipeId, cards) {
+  const em = new Date();
+  const novos = new Map(cards.map(card => [String(card.id), Regua.cicloConcluido({ card, pipeId, em })]));
+  return emFila(Pg, async (cli) => {
+    const { rows } = await cli.query('SELECT card_id FROM tab_painel_card_ciclo WHERE card_id = ANY($1::text[])', [[...novos.keys()]]);
+    rows.forEach(r => novos.delete(r.card_id));
+    const lista = [...novos.values()];
+    await gravarCiclos(cli, lista.map(n => n.ciclo));
+    await gravarEventos(cli, lista.flatMap(n => n.eventos));
+    return lista.length;
+  });
+}
+
 // Pipe desmarcado na config ou apagado do Pipefy: os cards saem da conta.
 async function encerrarForaDoPainel(Pg, { alvos, em }) {
   if (!alvos.length) return 0;
@@ -123,4 +138,4 @@ async function gravarFoto(Pg, { setorPorUsuario, nomePipe }) {
   });
 }
 
-module.exports = { lerInicio, registrarPipe, confirmarSumidos, encerrarForaDoPainel, gravarFoto };
+module.exports = { lerInicio, registrarPipe, registrarConcluidos, confirmarSumidos, encerrarForaDoPainel, gravarFoto };

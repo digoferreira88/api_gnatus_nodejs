@@ -130,6 +130,26 @@ function resolverSumido({ ciclo, resposta, alvos, em }) {
   return encerrar('FORA');
 }
 
+// Card que já estava concluído quando a gravação começou: o ciclo inteiro de uma vez.
+// Atraso de fase não dá para saber depois de concluído; vencimento, sim.
+function cicloConcluido({ card: c, pipeId, em }) {
+  const resp = nomesDe(c);
+  const fase = trim(c.current_phase?.name);
+  const fim = iso(c.finished_at) || iso(c.updated_at) || em.toISOString();
+  const expirou = c.due_date && ms(c.due_date) < ms(fim)
+    ? new Date(Math.max(ms(c.due_date), ms(c.createdAt))).toISOString() : c.expired === true ? fim : null;
+  const ev = (tipo, quando, para) => ({ card_id: trim(c.id), pipe_id: pipeId, tipo, em: quando, de: null, para, responsaveis: resp });
+  return {
+    ciclo: {
+      card_id: trim(c.id), pipe_id: pipeId, titulo: trim(c.title).slice(0, 300), fase, responsaveis: resp,
+      vencimento: iso(c.due_date), criado_em: iso(c.createdAt), situacao: 'CONCLUIDO', atrasado: false, expirado: !!expirou,
+      atrasou_em: null, atrasou_resp: null, expirou_em: expirou, expirou_resp: expirou ? resp : null,
+      sumiu_em: null, concluido_em: fim, concluido_no_prazo: !expirou, encerrado_em: fim, origem: 'CARGA', visto_em: em.toISOString()
+    },
+    eventos: [ev('ENTROU', iso(c.createdAt), null), ...(expirou ? [ev('EXPIROU', expirou, null)] : []), ev('CONCLUIU', fim, fase)]
+  };
+}
+
 // Fila de agora por total, pipe, setor e pessoa. Card conta 1x por setor distinto
 // dos responsáveis, a mesma regra do painel.
 function montarFoto({ ciclos, setorPorUsuario, nomePipe }) {
@@ -153,4 +173,4 @@ function montarFoto({ ciclos, setorPorUsuario, nomePipe }) {
   return [...acc.values()];
 }
 
-module.exports = { inicioDaRegua, situacaoDe, compararPipe, resolverSumido, montarFoto, SEM_SETOR, SEM_RESP };
+module.exports = { inicioDaRegua, situacaoDe, compararPipe, resolverSumido, cicloConcluido, montarFoto, SEM_SETOR, SEM_RESP };
