@@ -4,7 +4,11 @@
 // Banco 310 (Vortx DTVM / Grafeno, cobranca em garantia da DelMonte): coloca os
 // titulos de um borderô no fluxo de boletos da intranet (PDF, disparo, portal).
 //
-// Por que existe: o 310 NAO tem arquivo de retorno (o layout da Vortx so tem
+// 🔴 Libera o borderô INTEIRO. Se a DelMonte mandou o arquivo com os titulos em
+// aberto, prefira POST /financeiro/boleto-310-importar-retorno, que so libera o
+// que consta no arquivo.
+//
+// Por que existe: o Protheus nao le retorno do 310 (o layout da Vortx so tem
 // remessa), entao o E1_OCORREN nunca recebe '02' e nem o adotar-SE1 nem o
 // "Registrar pelo .RET" enxergam esses titulos. A Gnatus gera o nosso numero
 // (E1_NUMBCO, 11 digitos) e o boleto sai logo depois da remessa — mas so pode ir
@@ -73,26 +77,7 @@ module.exports = (app) => ({
       }
 
       // 2) Em que lotes da intranet esses titulos ja estao (lote cancelado nao conta)
-      const nums = [...new Set(titulos.map((t) => trim(t.numero)))];
-      const p = {};
-      nums.forEach((n, i) => { p[`n${String(i).padStart(4, '0')}`] = n; });
-      const linhas = await Pg.connectAndQuery(`
-        SELECT t.prefixo, t.numero, t.parcela, t.cliente_cod, t.cliente_loja,
-               t.id_lote, l.banco_cod, r.status_banco
-          FROM tab_boleto_envio_lote_titulo t
-          JOIN tab_boleto_envio_lote l ON l.id = t.id_lote
-          LEFT JOIN tab_boleto_envio_lote_retorno r
-            ON r.id_lote = t.id_lote
-           AND COALESCE(r.prefixo, '') = COALESCE(t.prefixo, '') AND r.numero = t.numero
-           AND COALESCE(r.parcela, '') = COALESCE(t.parcela, '')
-           AND r.cliente_cod = t.cliente_cod AND r.cliente_loja = t.cliente_loja
-         WHERE l.status <> 'CANCELADO'
-           AND t.numero IN (${Object.keys(p).map((k) => `@${k}`).join(',')})`, p);
-      const emLotes = {};
-      for (const l of linhas) {
-        const k = BoletoVortx.chaveDe(l);
-        (emLotes[k] = emLotes[k] || []).push({ id_lote: l.id_lote, banco_cod: trim(l.banco_cod), status_banco: trim(l.status_banco) });
-      }
+      const emLotes = await BoletoAdotar.lotesPorTitulo({ Pg, titulos });
 
       const plano = BoletoVortx.planejarConfirmacao({ bordero, titulos, emLotes });
       const resumo = {

@@ -230,4 +230,35 @@ async function criarLotesRetroativos({ Pg, Protheus, user, titulos: novos, rotul
   };
 }
 
-module.exports = { adotarSe1, elegiveisParaAdotar, criarLotesRetroativos, BANCO_NOMES };
+/**
+ * Em que lotes da intranet estes titulos ja estao (lote cancelado nao conta).
+ * -> { 'pre|num|par|cli|loja': [{ id_lote, banco_cod, status_banco }] }
+ */
+async function lotesPorTitulo({ Pg, titulos }) {
+  const nums = [...new Set((titulos || []).map((t) => trim(t.numero)))].filter(Boolean);
+  const out = {};
+  const LOTE = 1000;
+  for (let i = 0; i < nums.length; i += LOTE) {
+    const p = {};
+    nums.slice(i, i + LOTE).forEach((n, k) => { p[`n${String(k).padStart(4, '0')}`] = n; });
+    const linhas = await Pg.connectAndQuery(`
+      SELECT t.prefixo, t.numero, t.parcela, t.cliente_cod, t.cliente_loja,
+             t.id_lote, l.banco_cod, r.status_banco
+        FROM tab_boleto_envio_lote_titulo t
+        JOIN tab_boleto_envio_lote l ON l.id = t.id_lote
+        LEFT JOIN tab_boleto_envio_lote_retorno r
+          ON r.id_lote = t.id_lote
+         AND COALESCE(r.prefixo, '') = COALESCE(t.prefixo, '') AND r.numero = t.numero
+         AND COALESCE(r.parcela, '') = COALESCE(t.parcela, '')
+         AND r.cliente_cod = t.cliente_cod AND r.cliente_loja = t.cliente_loja
+       WHERE l.status <> 'CANCELADO'
+         AND t.numero IN (${Object.keys(p).map((k) => `@${k}`).join(',')})`, p);
+    for (const l of linhas) {
+      const k = chaveTitulo(l);
+      (out[k] = out[k] || []).push({ id_lote: l.id_lote, banco_cod: trim(l.banco_cod), status_banco: trim(l.status_banco) });
+    }
+  }
+  return out;
+}
+
+module.exports = { lotesPorTitulo, adotarSe1, elegiveisParaAdotar, criarLotesRetroativos, BANCO_NOMES };

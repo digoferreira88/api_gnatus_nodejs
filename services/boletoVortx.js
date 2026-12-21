@@ -7,11 +7,17 @@
 //     vem como sacador/avalista, igual ao boleto que a propria Vortx emite
 //     (decisao do usuario, 18/12/2026 — antes, 24/11, saia a Gnatus). A conta
 //     e' a da Vortx (SA6 recno 171 "DEL MONTE").
-//   - NAO HA ARQUIVO DE RETORNO: o layout da Vortx ("Banco 310 - V1.1") so tem
-//     remessa. Logo nada marca o titulo como registrado (E1_OCORREN fica vazio).
-//     O titulo so entra no fluxo de boletos quando o financeiro CONFIRMA o
-//     borderô, depois que a DelMonte confirmar o recebimento do arquivo
-//     (POST /financeiro/boleto-310-confirmar). Ate la nao sai PDF nem disparo.
+//   - O Protheus NAO LE RETORNO do 310 (o layout da Vortx "Banco 310 - V1.1" so
+//     tem remessa), logo nada marca o titulo como registrado (E1_OCORREN fica
+//     vazio). O titulo entra no fluxo de boletos por um destes caminhos; ate la
+//     nao sai PDF nem disparo:
+//       a) arquivo da DelMonte (1031arqRetornoAbe.ret, desde 09/12/2026) — posicao
+//          dos titulos EM ABERTO la', ocorrencia 00, SEM pagamentos. Libera so o
+//          que consta no arquivo (POST /financeiro/boleto-310-importar-retorno);
+//       b) confirmacao do borderô INTEIRO, sem conferir titulo a titulo
+//          (POST /financeiro/boleto-310-confirmar).
+//     Em 21/12/2026, 68 titulos dos borderôs 001526-001536 nao constavam no
+//     arquivo (56 do 001534): por (b) eles teriam ido ao cliente sem registro.
 //   - O campo livre leva a agencia em 4 posicoes SEM digito ("0001") e a conta
 //     COM digito (A6_DVCTA = 4). Conferido em 18/12/2026 contra um boleto
 //     emitido pela propria Vortx (PED/098595/03): a leitura antiga "0001-9 ->
@@ -139,7 +145,8 @@ const tituloDe = (t) => [t.prefixo, t.numero, t.parcela].map(trim).filter(Boolea
  *   EM_LOTE_OUTRO_BANCO  ainda REGISTRADO num lote de outro banco: os dois
  *                        boletos seriam disparaveis. Sincronizar aquele lote
  *                        (vira TRANSFERIDO) e confirmar de novo.
- * Ja num lote 310 -> ja_confirmados (idempotente).
+ * Ja num lote 310 -> ja_confirmados (idempotente). Lote 310 de onde o titulo ja
+ * saiu (TRANSFERIDO) nao segura: ele pode voltar em outro borderô.
  */
 function planejarConfirmacao({ bordero, titulos, emLotes }) {
   const c = config();
@@ -152,8 +159,9 @@ function planejarConfirmacao({ bordero, titulos, emLotes }) {
   for (const t of titulos || []) {
     const titulo = tituloDe(t);
     const lotes = (emLotes || {})[chaveDe(t)] || [];
-    if (lotes.some((l) => trim(l.banco_cod) === BANCO)) {
-      out.ja_confirmados.push({ titulo, lotes: lotes.filter((l) => trim(l.banco_cod) === BANCO).map((l) => l.id_lote) });
+    const vivos310 = lotes.filter((l) => trim(l.banco_cod) === BANCO && trim(l.status_banco) !== 'TRANSFERIDO');
+    if (vivos310.length) {
+      out.ja_confirmados.push({ titulo, lotes: vivos310.map((l) => l.id_lote) });
       continue;
     }
     if (trim(t.status) !== 'A' || !(Number(t.saldo) > 0)) { out.ignorados.push({ titulo, motivo: 'TITULO_BAIXADO' }); continue; }
@@ -169,4 +177,81 @@ function planejarConfirmacao({ bordero, titulos, emLotes }) {
   return out;
 }
 
-module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, vencimentoRegistrado, borderosTeste, ehBorderoTeste, planejarConfirmacao, chaveDe, tituloDe };
+// Ocorrencias do arquivo da DelMonte que valem como "registrado": 00 = titulo em
+// aberto (a unica vista ate 21/12/2026) e 02 = entrada confirmada.
+const OCORRENCIAS_REGISTRO = ['00', '02'];
+const centavos = (v) => Math.round(Number(v || 0) * 100);
+const ddmmaaParaIso = (s) => (/^\d{6}$/.test(trim(s)) ? `20${s.slice(4, 6)}${s.slice(2, 4)}${s.slice(0, 2)}` : '');
+
+/**
+ * Decide o que a importacao do arquivo da DelMonte faria. Puro (sem banco).
+ *
+ * detalhes: Cnab.parseDetalhesBradesco(arquivo)
+ * titulos:  SE1 do portador 310 (mesmo formato do planejarConfirmacao)
+ *
+ * a_importar        consta no arquivo com nosso numero, valor e vencimento iguais
+ *                   aos da SE1 e passa nas travas do planejarConfirmacao
+ * ja_importados     ja esta num lote 310
+ * ignorados         consta no arquivo mas nao pode entrar: motivos do
+ *                   planejarConfirmacao + NOSSO_NUMERO_/VALOR_/VENCIMENTO_DIVERGENTE,
+ *                   BAIXA_PARCIAL (o boleto sairia pelo valor cheio), SEM_BORDERO e
+ *                   NAO_LOCALIZADO (saiu do banco 310 no Protheus, mas segue
+ *                   registrado na DelMonte)
+ * fora_do_arquivo   em borderô 310, em aberto, e a DelMonte nao listou
+ */
+function planejarRetorno({ detalhes, titulos, emLotes }) {
+  const out = { a_importar: [], ja_importados: [], ignorados: [], fora_do_arquivo: [],
+    sem_identificacao: { linhas: 0, valor: 0 }, outras_ocorrencias: {} };
+  const chave = (x, tipo) => [x.prefixo, x.numero, x.parcela, tipo].map(trim).join('|');
+
+  const registrados = new Map();      // chave -> linha do arquivo
+  const outros = new Set();           // no arquivo, mas com ocorrencia que nao e' registro
+  let semId = 0;
+  for (const d of detalhes || []) {
+    if (/^0*$/.test(trim(d.nossoNumero)) || !trim(d.numero)) { out.sem_identificacao.linhas++; semId += centavos(d.valor); continue; }
+    const k = chave(d, d.especie);
+    if (OCORRENCIAS_REGISTRO.includes(d.ocorrencia)) registrados.set(k, d);
+    else { outros.add(k); out.outras_ocorrencias[d.ocorrencia] = (out.outras_ocorrencias[d.ocorrencia] || 0) + 1; }
+  }
+  out.sem_identificacao.valor = semId / 100;
+  outros.forEach((k) => registrados.delete(k));
+
+  const ignorar = (t, motivo, extra) => out.ignorados.push({ titulo: tituloDe(t), bordero: trim(t.bordero),
+    cliente: trim(t.cliente_nome), valor: Number(t.valor || 0), motivo, ...extra });
+
+  const naSe1 = new Set();
+  const porBordero = new Map();
+  for (const t of titulos || []) {
+    const k = chave(t, t.tipo);
+    naSe1.add(k);
+    if (outros.has(k)) continue;
+    const linha = registrados.get(k);
+    if (!trim(t.bordero)) { if (linha) ignorar(t, 'SEM_BORDERO'); continue; }
+    const g = porBordero.get(trim(t.bordero)) || { no: [], fora: [] };
+    (linha ? g.no : g.fora).push(t);
+    porBordero.set(trim(t.bordero), g);
+  }
+
+  for (const [bordero, g] of [...porBordero].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const no = planejarConfirmacao({ bordero, titulos: g.no, emLotes });
+    const fora = planejarConfirmacao({ bordero, titulos: g.fora, emLotes });
+    [...no.ja_confirmados, ...fora.ja_confirmados].forEach((x) => out.ja_importados.push({ ...x, bordero }));
+    out.fora_do_arquivo.push(...fora.a_confirmar);
+    const porTitulo = new Map(g.no.map((t) => [tituloDe(t), t]));
+    no.ignorados.forEach(({ titulo, motivo, ...extra }) => ignorar(porTitulo.get(titulo), motivo, extra));
+    for (const t of no.a_confirmar) {
+      const d = registrados.get(chave(t, t.tipo));
+      const venc = vencimentoRegistrado(t);
+      const vencArquivo = ddmmaaParaIso(d.vencimento);
+      if (trim(t.numbco) !== trim(d.nossoNumero)) ignorar(t, 'NOSSO_NUMERO_DIVERGENTE', { no_protheus: trim(t.numbco), no_arquivo: trim(d.nossoNumero) });
+      else if (centavos(t.valor) !== centavos(d.valor)) ignorar(t, 'VALOR_DIVERGENTE', { no_protheus: Number(t.valor), no_arquivo: d.valor });
+      else if (venc !== vencArquivo) ignorar(t, 'VENCIMENTO_DIVERGENTE', { no_protheus: venc, no_arquivo: vencArquivo });
+      else if (centavos(t.saldo) !== centavos(t.valor)) ignorar(t, 'BAIXA_PARCIAL', { saldo: Number(t.saldo) });
+      else out.a_importar.push({ ...t, vencimento_banco: venc });
+    }
+  }
+  for (const [k, d] of registrados) if (!naSe1.has(k)) ignorar(d, 'NAO_LOCALIZADO');
+  return out;
+}
+
+module.exports = { BANCO, config, ehVortx, coordenadas, dadosBoleto, vencimentoRegistrado, borderosTeste, ehBorderoTeste, planejarConfirmacao, planejarRetorno, ddmmaaParaIso, chaveDe, tituloDe };
