@@ -9,6 +9,10 @@
 // fechamento do mês anterior; o lembrete sai 2 dias depois, em dia útil.
 
 const trim = (v) => String(v == null ? '' : v).trim();
+// Coluna DATE do Postgres chega como Date na meia-noite LOCAL do processo (a VPS roda
+// em UTC, os testes em Brasília): o dia certo são os componentes locais, não o ISO.
+const dois = (n) => String(n).padStart(2, '0');
+const diaDe = (v) => (v instanceof Date ? `${v.getFullYear()}-${dois(v.getMonth() + 1)}-${dois(v.getDate())}` : trim(v).slice(0, 10));
 
 // ---------- calendário ----------
 const DIA_MS = 864e5;
@@ -157,7 +161,7 @@ function escolherCards({ setores, ciclos, setorPorUsuario, naFaseDesde = new Map
   const repassados = new Set(repasses.filter(r => r.status === 'REPASSADA').map(r => trim(r.card_id)));
   const vencida = new Map();
   promessas.filter(p => p.status === 'VENCEU' && p.acao !== 'REPASSAR')
-    .forEach(p => { const k = trim(p.card_id); if (!vencida.has(k) || String(p.prazo) > String(vencida.get(k).prazo)) vencida.set(k, p); });
+    .forEach(p => { const k = trim(p.card_id); if (!vencida.has(k) || diaDe(p.prazo) > diaDe(vencida.get(k).prazo)) vencida.set(k, p); });
 
   const elegiveis = new Map();
   for (const c of ciclos) {
@@ -190,7 +194,7 @@ function escolherCards({ setores, ciclos, setorPorUsuario, naFaseDesde = new Map
   // 2. promessa vencida sem andar volta marcada
   criticos.filter(({ c }) => vencida.has(trim(c.card_id)))
     .sort((a, b) => porId(a.c.card_id, b.c.card_id))
-    .forEach(({ c, setor }) => por(item(c, setor, { prometidoPara: String(vencida.get(trim(c.card_id)).prazo).slice(0, 10) })));
+    .forEach(({ c, setor }) => por(item(c, setor, { prometidoPara: diaDe(vencida.get(trim(c.card_id)).prazo) })));
   // 3. expirados (há mais dias) e 4. atrasados (há mais dias na fase)
   criticos.map(({ c, setor }) => item(c, setor))
     .sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'EXPIRADO' ? -1 : 1) || b.dias - a.dias || porId(a.cardId, b.cardId))
@@ -210,7 +214,7 @@ function avaliarPromessa({ promessa: p, eventos, ciclo, agora }) {
     || (p.acao === 'ENCERRAR' && e.tipo === 'SAIU' && e.para === 'EXCLUIDO');
   const [primeiro] = eventos.filter(e => trim(e.card_id) === trim(p.card_id) && ms(e.em) > desde && conta(e))
     .sort((a, b) => ms(a.em) - ms(b.em));
-  const fimPrazo = meiaNoite(somarDias(String(p.prazo).slice(0, 10), 1));
+  const fimPrazo = meiaNoite(somarDias(diaDe(p.prazo), 1));
   if (primeiro) {
     return { status: ms(primeiro.em) < fimPrazo.getTime() ? 'ANDOU' : 'ANDOU_ATRASO', em: new Date(primeiro.em).toISOString(), motivo: primeiro.tipo };
   }
@@ -281,7 +285,7 @@ function parametros(tipo, { nome, setores = [], mesNome, dataAviso, numeros = {}
 module.exports = {
   // calendário
   diaUtil, proximoDiaUtil, cicloDaSemana, ehFechamento, diaDoLembrete, periodos,
-  somarDias, diaEm, meiaNoite, ddmm, nomeDoMes, MESES,
+  somarDias, diaEm, meiaNoite, ddmm, nomeDoMes, MESES, diaDe,
   // números, cards, promessas, ciência, mensagens
   numerosDoSetor, setoresDoCard, aberto, escolherCards, avaliarPromessa, resumoAssumido, validarCiencia, parametros,
   primeiroNome, listaDeSetores, ACOES_COM_PRAZO,
