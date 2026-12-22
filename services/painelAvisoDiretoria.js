@@ -5,6 +5,8 @@
 // Aviso de teste fica fora de todas as contas; o modo "teste" mostra só os testes.
 
 const A = require('./painelAviso');
+const Regua = require('./painelRegua');
+const Gravar = require('./painelAvisoGravar');
 
 const { trim } = A;
 const ms = (v) => new Date(v).getTime();
@@ -128,4 +130,118 @@ function semGestor({ ciclos = [], setorPorUsuario = new Map(), setoresComGestor 
   };
 }
 
-module.exports = { estadoDoAviso, contasDoAviso, linhasDosGestores, semGestor };
+// ---------- período ----------
+const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_DIAS = 400;
+const diaReal = (d) => DIA_RE.test(d) && !Number.isNaN(new Date(`${d}T12:00:00Z`).getTime())
+  && new Date(`${d}T12:00:00Z`).toISOString().slice(0, 10) === d;
+
+// Padrão: as últimas 8 semanas até hoje (Brasília).
+function periodoValido({ de, ate } = {}, agora = new Date()) {
+  ate = trim(ate) || A.diaEm(agora);
+  de = trim(de) || (diaReal(ate) ? A.somarDias(ate, -55) : '');
+  if (!diaReal(de) || !diaReal(ate)) return { ok: false, erro: 'Período inválido: use datas no formato AAAA-MM-DD.' };
+  if (de > ate) return { ok: false, erro: 'A data inicial deve ser anterior à final.' };
+  if (A.somarDias(de, MAX_DIAS) < ate) return { ok: false, erro: `Escolha um período de até ${MAX_DIAS} dias.` };
+  return { ok: true, de, ate };
+}
+
+// ---------- banco ----------
+const COLUNAS = `id, ciclo, tipo, gestor_id, gestor_nome, setores, status, enviado_em, aberto_em, aberturas,
+  ciencia_em, ciencia_tipo, lembrete_status`;
+
+async function carregarDiretoria(Pg, { de, ate, teste = false, agora = new Date() } = {}) {
+  const per = periodoValido({ de, ate }, agora);
+  if (!per.ok) return { erro: per.erro };
+  teste = !!teste;
+  const cfg = await Gravar.lerConfig(Pg);
+  const inicio = Regua.inicioDaRegua(cfg.reguaInicio);
+  const semanas = (await Pg.connectAndQuery(`
+    SELECT DISTINCT ciclo FROM tab_painel_aviso WHERE teste = @teste AND ciclo <= @ate::date ORDER BY ciclo DESC LIMIT 8`,
+  { teste, ate: per.ate })).map(r => A.diaDe(r.ciclo)).reverse();
+  const desde = semanas.length && semanas[0] < per.de ? semanas[0] : per.de;
+  const limite48h = new Date(new Date(agora).getTime() - 48 * 3600 * 1000);
+
+  const [avisos, promessas, historico, ciclos, usuarios, comGestor, pipes, leitura] = await Promise.all([
+    Pg.connectAndQuery(`SELECT ${COLUNAS} FROM tab_painel_aviso WHERE teste = @teste AND ciclo BETWEEN @desde::date AND @ate::date`,
+      { teste, desde, ate: per.ate }),
+    Pg.connectAndQuery(`
+      SELECT p.aviso_id, p.status FROM tab_painel_aviso_promessa p JOIN tab_painel_aviso a ON a.id = p.aviso_id
+       WHERE a.teste = @teste AND a.ciclo BETWEEN @de::date AND @ate::date`, { teste, de: per.de, ate: per.ate }),
+    Pg.connectAndQuery(`
+      SELECT gestor_id,
+             COUNT(*) FILTER (WHERE status = 'ENVIADO' AND enviado_em < @limite) AS enviados,
+             COUNT(*) FILTER (WHERE aberto_em IS NOT NULL) AS abertos
+        FROM tab_painel_aviso WHERE teste = @teste GROUP BY gestor_id`, { teste, limite: limite48h }),
+    Pg.connectAndQuery(`
+      SELECT card_id, pipe_id, titulo, responsaveis, situacao, sumiu_em, criado_em, atrasado, expirado
+        FROM tab_painel_card_ciclo WHERE situacao = 'ABERTO' AND sumiu_em IS NULL AND criado_em >= @inicio`, { inicio }),
+    Pg.connectAndQuery(`SELECT u.usuario_nome, s.nome AS setor FROM tab_painel_usuario_setor u JOIN tab_painel_setor s ON s.id = u.setor_id`, {}),
+    Pg.connectAndQuery(Gravar.SETORES_COM_GESTOR, {}),
+    Pg.connectAndQuery(`SELECT pipe_id, nome FROM tab_painel_pipefy_pipe`, {}),
+    Gravar.ultimaLeitura(Pg)
+  ]);
+  const nasSemanas = new Set(semanas);
+  return {
+    periodo: { de: per.de, ate: per.ate }, teste, semanas, avisosAtivos: cfg.ativo,
+    ultimaLeitura: leitura ? new Date(leitura.lidoEm).toISOString() : null,
+    gestores: linhasDosGestores({
+      avisos: avisos.filter(a => A.diaDe(a.ciclo) >= per.de), avisosSemanas: avisos.filter(a => nasSemanas.has(A.diaDe(a.ciclo))),
+      promessas, semanas, agora, feriados: cfg.feriados,
+      historico: new Map(historico.map(h => [trim(h.gestor_id), { enviadosHa48h: Number(h.enviados), abertos: Number(h.abertos) }]))
+    }),
+    semGestor: semGestor({
+      ciclos, inicio, setoresComGestor: comGestor.map(s => trim(s.nome)),
+      setorPorUsuario: new Map(usuarios.map(u => [trim(u.usuario_nome), trim(u.setor)])),
+      pipes: new Map(pipes.map(p => [trim(p.pipe_id), trim(p.nome)]))
+    })
+  };
+}
+
+// O aviso como o gestor viu (números guardados no envio, cards como foram
+// listados) com o que ele registrou e o resultado de agora. Não conta abertura.
+async function avisoDaDiretoria(Pg, id, agora = new Date()) {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  const [a] = await Pg.connectAndQuery(`SELECT * FROM tab_painel_aviso WHERE id = @id`, { id: n });
+  if (!a) return null;
+  const cfg = await Gravar.lerConfig(Pg);
+  const [cards, proms] = await Promise.all([
+    Pg.connectAndQuery(`SELECT * FROM tab_painel_aviso_card WHERE aviso_id = @id ORDER BY ordem`, { id: n }),
+    a.teste
+      ? Pg.connectAndQuery(`SELECT * FROM tab_painel_aviso_promessa WHERE aviso_id = @id`, { id: n })
+      : Pg.connectAndQuery(`
+          SELECT p.* FROM tab_painel_aviso_promessa p
+           WHERE NOT p.teste AND p.ciclo = @ciclo::date
+             AND p.card_id IN (SELECT card_id FROM tab_painel_aviso_card WHERE aviso_id = @id)`, { id: n, ciclo: A.diaDe(a.ciclo) })
+  ]);
+  const { cards: _lista, ...dados } = a.dados || {};
+  return {
+    aviso: {
+      id: n, tipo: a.tipo, ciclo: A.diaDe(a.ciclo), mesRef: a.mes_ref ? A.diaDe(a.mes_ref) : null, teste: a.teste,
+      gestor: A.primeiroNome(a.gestor_nome), gestorNome: trim(a.gestor_nome), setores: a.setores || [], dados,
+      estado: estadoDoAviso(a, { agora, feriados: cfg.feriados }), status: a.status, erro: a.erro || null,
+      enviadoEm: iso(a.enviado_em), abertoEm: iso(a.aberto_em), aberturas: Number(a.aberturas || 0),
+      lembrete: a.lembrete_status ? { status: a.lembrete_status, em: iso(a.lembrete_em) } : null,
+      ciencia: a.ciencia_em ? { em: iso(a.ciencia_em), tipo: a.ciencia_tipo } : null
+    },
+    cards: cards.map(c => {
+      const cid = trim(c.card_id);
+      const minha = proms.find(p => trim(p.card_id) === cid && Number(p.aviso_id) === n);
+      const outra = proms.find(p => trim(p.card_id) === cid && Number(p.aviso_id) !== n);
+      const p = minha || outra;
+      return {
+        cardId: cid, titulo: trim(c.titulo), setor: trim(c.setor), situacao: c.situacao, dias: c.dias, responsaveis: c.responsaveis || [],
+        repassadoPor: c.repassado_por || null, prometidoPara: c.prometido_para ? A.diaDe(c.prometido_para) : null,
+        link: `https://app.pipefy.com/open-cards/${cid}`,
+        assumidoPor: !minha && outra ? trim(outra.gestor_nome) : null,
+        promessa: p ? {
+          acao: p.acao, prazo: p.prazo ? A.diaDe(p.prazo) : null, setorDestino: p.setor_destino || null, obs: p.obs || null,
+          status: p.status, resolvidaEm: iso(p.resolvida_em), gestor: trim(p.gestor_nome), propria: !!minha
+        } : null
+      };
+    })
+  };
+}
+
+module.exports = { estadoDoAviso, contasDoAviso, linhasDosGestores, semGestor, periodoValido, carregarDiretoria, avisoDaDiretoria };

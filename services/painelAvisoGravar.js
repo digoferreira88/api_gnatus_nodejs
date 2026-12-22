@@ -558,5 +558,5 @@ async function resumoConfig(Pg, agora = new Date()) {
 module.exports = {
   lerConfig, salvarConfig, leituraDoDia, ultimaLeitura, gerarAvisos, enviarPendentes, enviarLembretes, atualizarPromessas, executar,
   carregarPagina, registrarCiencia, enviarTeste, reenviar, resumoConfig,
-  linkDo, horaEm, mensagem, carregarBase
+  linkDo, horaEm, mensagem, carregarBase, SETORES_COM_GESTOR
 };
