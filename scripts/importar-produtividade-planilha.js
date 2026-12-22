@@ -186,7 +186,8 @@ function conferir({ param, tempos, linhas, rankingExcel, filtroMes }) {
   let ok = true;
   for (const r of rankingExcel) {
     const ls = porNome.get(r.nome) || [];
-    const ef = P.mediana(ls.filter((x) => x.calc.valido).map((x) => x.calc.eficiencia));
+    // O Excel não tem o teto de 100% da intranet: confere pela conta bruta.
+    const ef = P.mediana(ls.filter((x) => x.calc.valido).map((x) => x.calc.eficiencia_bruta));
     const bate = ef != null && Math.abs(ef - r.ef) < 1e-6 && ls.length === r.ops;
     if (!bate) ok = false;
     console.log(`  ${bate ? 'OK ' : 'DIF'}  ${r.nome.padEnd(48)} Excel: ${r.ops} OPs ef ${(r.ef * 100).toFixed(1)}%   motor: ${ls.length} OPs ef ${ef == null ? '—' : (ef * 100).toFixed(1) + '%'}`);

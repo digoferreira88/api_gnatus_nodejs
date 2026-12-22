@@ -28,13 +28,42 @@ test('OP 8572 (linha 4): 53h20 real × 17h30 padrão → 32,8% e MAIS LENTO', ()
   assert.deepEqual(c.alertas, []);
 });
 
-test('OP 8645 (linha 6): 3h real × 4h51m40 padrão → 162% MAIS RÁPIDO', () => {
+test('OP 8645 (linha 6): 3h real × 4h51m40 padrão → bruta 162%, eficiência no teto de 100% e marca de revisar padrão', () => {
   const c = P.calcularApontamento({
     inicio_em: '2026-03-13T11:30:00-03:00', fim_em: '2026-03-13T14:30:00-03:00',
     qt_op: 50, tempo_unit_seg: (4 * H + 51 * 60 + 40) / 50, colaborador_id: 1
   }, param);
-  assert.ok(Math.abs(c.eficiencia - 1.62037037) < 1e-6);
-  assert.equal(c.resultado, P.RESULTADO.RAPIDO);
+  assert.ok(Math.abs(c.eficiencia_bruta - 1.62037037) < 1e-6);
+  assert.equal(c.eficiencia, 1);
+  assert.equal(c.resultado, P.RESULTADO.DENTRO);
+  assert.equal(c.revisar_padrao, true);
+  assert.deepEqual(c.alertas, []); // a marca não é alerta
+});
+
+test('teto: eficiência nunca passa de 100%; marca de revisar só acima da tolerância', () => {
+  const mk = (realH, padH) => P.calcularApontamento({
+    inicio_em: '2026-03-10T08:00:00Z',
+    fim_em: new Date(Date.parse('2026-03-10T08:00:00Z') + realH * H * 1000).toISOString(),
+    qt_op: 1, tempo_unit_seg: padH * H, colaborador_id: 1
+  }, param);
+  const pouco = mk(1, 1.05);
+  assert.equal(pouco.eficiencia, 1);
+  assert.ok(Math.abs(pouco.eficiencia_bruta - 1.05) < 1e-9);
+  assert.equal(pouco.revisar_padrao, false);
+  const lento = mk(2, 1);
+  assert.equal(lento.eficiencia, 0.5);
+  assert.equal(lento.eficiencia_bruta, 0.5);
+  assert.equal(lento.revisar_padrao, false);
+  assert.equal(lento.resultado, P.RESULTADO.LENTO);
+  assert.equal(P.TETO_EFICIENCIA, 1);
+});
+
+test('sem tempo padrão: eficiência bruta nula e sem marca', () => {
+  const c = P.calcularApontamento({
+    inicio_em: '2026-03-10T08:00:00Z', fim_em: '2026-03-10T10:00:00Z', qt_op: 10, colaborador_id: 1
+  }, param);
+  assert.equal(c.eficiencia_bruta, null);
+  assert.equal(c.revisar_padrao, false);
 });
 
 test('quantidade produzida diferente da OP muda o tempo padrão proporcionalmente', () => {
@@ -143,17 +172,43 @@ test('painel: ranking pela mediana (não pelo volume) e KPIs', () => {
   assert.equal(p.kpis.encerradas, 6);
   assert.equal(p.kpis.em_andamento, 1);
   assert.equal(p.kpis.com_padrao, 5);
-  assert.equal(p.kpis.eficiencia_tipica, 1);       // mediana de [1,1,1,0.5,2]
+  assert.equal(p.kpis.eficiencia_tipica, 1);       // mediana de [1,1,1,0.5,1] (o 2,0 da Bia vira 1 no teto)
+  assert.equal(p.kpis.classificacao, P.RESULTADO.DENTRO);
   assert.equal(p.kpis.no_padrao, 4);               // 0,5 é MAIS LENTO
   assert.equal(p.kpis.qtd_produzida, 60);
+  // As duas empatam em 100%: desempata pelo % de OPs no padrão (Bia 100% × Ana 75%).
   assert.deepEqual(p.ranking.map((r) => r.nome), ['BIA', 'ANA']);
-  assert.equal(p.ranking[0].eficiencia, 2);
+  assert.equal(p.ranking[0].eficiencia, 1);
   assert.equal(p.ranking[0].ops, 2);
   assert.equal(p.ranking[0].ops_com_padrao, 1);
   assert.equal(p.ranking[1].eficiencia, 1);
   assert.equal(p.ranking[1].pct_no_padrao, 0.75);
+  assert.ok(p.ranking.every((r) => r.eficiencia == null || r.eficiencia <= 1));
+  assert.ok(p.ranking.every((r) => r.classificacao !== P.RESULTADO.RAPIDO));
+  // Produto é diagnóstico do tempo padrão: continua sem teto (Σ padrão 10,5h ÷ Σ real 10h).
   assert.equal(p.produtos[0].ops, 6);
+  assert.ok(Math.abs(p.produtos[0].eficiencia - 1.05) < 1e-9);
   assert.equal(p.andamento.length, 1);
+});
+
+test('ranking: empate na eficiência desempata pelo % no padrão antes do nº de OPs', () => {
+  const mk = (id, colab, horasReais, horasPadrao) => {
+    const a = {
+      id, colaborador_id: colab, produto_codigo: '006188', inicio_em: '2026-03-10T08:00:00Z',
+      fim_em: new Date(Date.parse('2026-03-10T08:00:00Z') + horasReais * H * 1000).toISOString(),
+      qt_op: 10, tempo_unit_seg: (horasPadrao * H) / 10
+    };
+    return { ...a, calc: P.calcularApontamento(a, param) };
+  };
+  const linhas = [
+    // Ana: 3 OPs, mediana 1 (teto), 2 de 3 no padrão
+    mk(1, 1, 1, 3), mk(2, 1, 1, 2), mk(3, 1, 4, 1),
+    // Bia: 1 OP no teto, 1 de 1 no padrão
+    mk(4, 2, 1, 5)
+  ];
+  const p = P.montarPainel(linhas, [{ id: 1, nome: 'ANA' }, { id: 2, nome: 'BIA' }], param);
+  assert.deepEqual(p.ranking.map((r) => r.nome), ['BIA', 'ANA']);
+  assert.deepEqual(p.ranking.map((r) => r.eficiencia), [1, 1]);
 });
 
 test('códigos do Protheus: produto e OP com 6 dígitos', () => {
@@ -203,7 +258,8 @@ test('serviço com padrão e sem quantidade: alerta e fora da eficiência (não 
 
 test('serviço acima de 200%: alerta de quantidade, continua válido; 200% exato não alerta', () => {
   const alto = P.calcularApontamento(SERV({ qt_produzida: 100, tempo_unit_seg: EMB }), param); // 5h em 2h
-  assert.equal(alto.eficiencia, 2.5);
+  assert.equal(alto.eficiencia_bruta, 2.5);
+  assert.equal(alto.eficiencia, 1); // teto: o alerta usa a conta bruta
   assert.equal(alto.valido, true);
   assert.ok(alto.alertas.includes('EFICIÊNCIA ACIMA DE 200% — confira a quantidade'));
   const limite = P.calcularApontamento(SERV({ qt_produzida: 80, tempo_unit_seg: EMB }), param); // 4h em 2h
@@ -214,7 +270,8 @@ test('OP acima de 200% não ganha o alerta de quantidade (só serviço)', () => 
   const c = P.calcularApontamento({
     inicio_em: '2026-12-01T08:00:00Z', fim_em: '2026-12-01T09:00:00Z', qt_op: 10, tempo_unit_seg: 1080, colaborador_id: 1
   }, param);
-  assert.equal(c.eficiencia, 3);
+  assert.equal(c.eficiencia_bruta, 3);
+  assert.equal(c.eficiencia, 1);
   assert.deepEqual(c.alertas, []);
 });
 
@@ -272,4 +329,53 @@ test('série mensal ignora serviços', () => {
   const serie = P.serieMensal(linhas, 1, new Date('2026-12-15T12:00:00Z'));
   assert.equal(serie[0].ops, 1);
   assert.equal(serie[0].qtd, 10);
+});
+
+// ── Tempo padrão sugerido (spec 2026-12-22-producao-eficiencia-teto-100-design.md) ──
+
+test('percentil com interpolação linear (igual ao percentile_cont do Postgres)', () => {
+  assert.equal(P.percentil([1, 2, 3, 4], 0.25), 1.75);
+  assert.equal(P.percentil([4, 1, 3, 2], 0.5), 2.5);
+  assert.equal(P.percentil([5], 0.25), 5);
+  assert.equal(P.percentil([], 0.25), null);
+  assert.equal(P.percentil([null, NaN, 8], 0.25), 8);
+});
+
+test('sugestão de tempo padrão: P25 do tempo real por unidade, com mínimo de 3 OPs plausíveis', () => {
+  // OP de 10 un; segPorUn = tempo real por unidade
+  const mk = (segPorUn, extra = {}) => {
+    const a = {
+      tipo: 'op', colaborador_id: 1, produto_codigo: '006188', inicio_em: '2026-03-10T08:00:00Z',
+      fim_em: new Date(Date.parse('2026-03-10T08:00:00Z') + segPorUn * 10 * 1000).toISOString(),
+      qt_op: 10, tempo_unit_seg: null, ...extra // sem tempo padrão cadastrado também conta
+    };
+    return { ...a, calc: P.calcularApontamento(a, param) };
+  };
+  const quatro = [mk(60), mk(120), mk(180), mk(240)];
+  assert.deepEqual(P.sugerirTempoPadrao(quatro, param), { ops: 4, real_unit_mediano: 150, melhor_unit: 60, sugestao_unit: 105 });
+
+  const dois = P.sugerirTempoPadrao([mk(60), mk(120)], param);
+  assert.equal(dois.ops, 2);
+  assert.equal(dois.real_unit_mediano, 90);
+  assert.equal(dois.sugestao_unit, null);
+
+  // Fora da conta: em andamento, real < 1 min, real > limite de dias, quantidade nula.
+  const andamento = { tipo: 'op', inicio_em: '2026-03-10T08:00:00Z', qt_op: 10, calc: P.calcularApontamento({ inicio_em: '2026-03-10T08:00:00Z', qt_op: 10 }, param) };
+  const lixo = [
+    andamento,
+    mk(5),                                   // 50 s de OP inteira
+    mk(16 * 86400 / 10),                     // 16 dias
+    mk(100, { qt_op: null, qt_produzida: null })
+  ];
+  assert.deepEqual(P.sugerirTempoPadrao([...quatro, ...lixo], param), { ops: 4, real_unit_mediano: 150, melhor_unit: 60, sugestao_unit: 105 });
+  assert.deepEqual(P.sugerirTempoPadrao([], param), { ops: 0, real_unit_mediano: null, melhor_unit: null, sugestao_unit: null });
+});
+
+test('sugestão usa a quantidade produzida quando ela difere da OP', () => {
+  const a = {
+    tipo: 'op', colaborador_id: 1, inicio_em: '2026-03-10T08:00:00Z', fim_em: '2026-03-10T09:00:00Z',
+    qt_op: 50, qt_produzida: 20, tempo_unit_seg: 600
+  };
+  const l = { ...a, calc: P.calcularApontamento(a, param) };
+  assert.equal(P.sugerirTempoPadrao([l, l, l], param).sugestao_unit, 180); // 3600 s ÷ 20 un
 });

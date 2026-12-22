@@ -6,14 +6,20 @@
 //   • tempo real    = fim − início (tempo CORRIDO: inclui noite e fim de semana — regra herdada)
 //   • tempo padrão  = tempo padrão unitário do produto × quantidade produzida
 //                     (quantidade produzida vazia = quantidade da OP)
-//   • eficiência    = tempo padrão ÷ tempo real   (1,2 = fez em 20% menos tempo que o padrão)
-//   • resultado     = MAIS RÁPIDO  se real < padrão×(1−tol)
-//                     MAIS LENTO   se real > padrão×(1+tol)
-//                     DENTRO       entre os dois
+//   • eficiência    = tempo padrão ÷ tempo real, com TETO de 100% (spec 2026-12-22-producao-
+//                     eficiencia-teto-100-design.md: "humanamente é impossível passar de 100%").
+//                     A conta sem teto fica em eficiencia_bruta. Bruta acima de 1+tol = o tempo
+//                     padrão do produto está folgado: marca revisar_padrao (não é alerta).
+//   • resultado     = MAIS LENTO   se eficiência < 1−tol;  DENTRO  caso contrário
+//                     (com o teto, "MAIS RÁPIDO" não acontece mais)
 //   • tempo real acima de LIMITE_DIAS = suspeito: alerta e FORA dos indicadores
 //   • eficiência do colaborador/painel = MEDIANA das eficiências das OPs encerradas válidas
 //     (a "OP típica": cada OP pesa igual, independente do volume)
 //   • OP em andamento: % consumido = decorrido ÷ padrão → ESTOUROU (> 1+tol), ATENÇÃO (≥ alerta), NO PRAZO
+//   • produtos e serviços do painel (Σ padrão ÷ Σ real) ficam SEM teto: medem o tempo padrão,
+//     não a pessoa. Idem a "Efic. mediana" da aba Tempos padrão (usa eficiencia_bruta).
+//   • tempo padrão sugerido (sugerirTempoPadrao) = percentil 25 do tempo real por unidade das
+//     OPs plausíveis do produto, com no mínimo 3 OPs — o ritmo dos mais rápidos, não da média.
 //
 // Diferença consciente em relação à planilha: lá a chave era só o número da OP (a 2ª linha
 // de uma OP com dois produtos virava "OP DUPLICADA" e saía dos indicadores). Aqui a chave é
@@ -44,6 +50,9 @@ const SITUACAO = { ESTOUROU: 'ESTOUROU O PADRÃO', ATENCAO: 'ATENÇÃO', NO_PRAZ
 const PARAM_PADRAO = { tolerancia: 0.10, alertaPct: 0.85, limiteDias: 15 };
 const TEMPO_MINIMO_SEG = 60;
 const LIMITE_EF_SERVICO = 2; // acima disso a quantidade autodeclarada do serviço é suspeita
+const TETO_EFICIENCIA = 1;   // ninguém passa de 100% do tempo padrão
+const SUGESTAO_MIN_OPS = 3;
+const SUGESTAO_PERCENTIL = 0.25;
 
 const ehServico = (a) => a && a.tipo === TIPO.SERVICO;
 
@@ -55,6 +64,15 @@ function mediana(valores) {
   if (!v.length) return null;
   const m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+// Percentil com interpolação linear entre vizinhos (= percentile_cont do Postgres). p em 0..1.
+function percentil(valores, p) {
+  const v = valores.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const pos = (v.length - 1) * p;
+  const i = Math.floor(pos);
+  return i + 1 < v.length ? v[i] + (pos - i) * (v[i + 1] - v[i]) : v[i];
 }
 
 function classificar(eficiencia, tol) {
@@ -82,8 +100,8 @@ function calcularApontamento(a, param = PARAM_PADRAO, agora = new Date()) {
   const tpadSeg = temPadrao && qtd != null && qtd > 0 ? unit * qtd : null;
 
   const out = {
-    status, qtd, tpad_seg: tpadSeg, treal_seg: null, eficiencia: null, resultado: null,
-    diferenca_seg: null, valido: false, decorrido_seg: null, pct_consumido: null, situacao: null, alertas: []
+    status, qtd, tpad_seg: tpadSeg, treal_seg: null, eficiencia: null, eficiencia_bruta: null, revisar_padrao: false,
+    resultado: null, diferenca_seg: null, valido: false, decorrido_seg: null, pct_consumido: null, situacao: null, alertas: []
   };
 
   if (qtd != null && qtd <= 0) out.alertas.push('QUANTIDADE INVÁLIDA');
@@ -108,13 +126,15 @@ function calcularApontamento(a, param = PARAM_PADRAO, agora = new Date()) {
       out.alertas.push('PRODUTO SEM TEMPO PADRÃO');
     } else if (treal > 0) {
       out.diferenca_seg = treal - tpadSeg;
-      out.eficiencia = tpadSeg / treal;
+      out.eficiencia_bruta = tpadSeg / treal;
+      out.eficiencia = Math.min(out.eficiencia_bruta, TETO_EFICIENCIA);
+      out.revisar_padrao = out.eficiencia_bruta > 1 + tol;
       out.resultado = classificar(out.eficiencia, tol);
       // Entra nos indicadores só se o tempo real é plausível (planilha: W>0 e X>0).
       // Abaixo de 1 minuto é toque errado no quiosque (iniciou e encerrou em seguida):
       // regra nova da intranet, a planilha não tinha esse caso.
       out.valido = treal >= TEMPO_MINIMO_SEG && treal <= limiteSeg;
-      if (servico && out.eficiencia > LIMITE_EF_SERVICO) out.alertas.push('EFICIÊNCIA ACIMA DE 200% — confira a quantidade');
+      if (servico && out.eficiencia_bruta > LIMITE_EF_SERVICO) out.alertas.push('EFICIÊNCIA ACIMA DE 200% — confira a quantidade');
     }
   }
 
@@ -160,6 +180,7 @@ function montarPainel(linhas, equipe = [], param = PARAM_PADRAO) {
   kpis.classificacao = classificar(kpis.eficiencia_tipica, tol);
 
   // Ranking: ordena pela mediana das OPs (não por volume); OPs = tamanho da amostra.
+  // Com o teto de 100%, empate é comum: desempata pelo % de OPs no padrão, depois pelo nº de OPs.
   // Serviços ficam em colunas próprias e não mexem na posição; quem só fez serviço
   // aparece no fim (sem eficiência de OP), para o gestor ver as horas.
   const nomes = new Map(equipe.map((e) => [Number(e.id), e.nome]));
@@ -189,7 +210,8 @@ function montarPainel(linhas, equipe = [], param = PARAM_PADRAO) {
       horas_servico: servs.filter(horasOk).reduce((s, l) => s + l.calc.treal_seg, 0) / 3600,
       eficiencia_servico: mediana(servs.filter((l) => l.calc.valido).map((l) => l.calc.eficiencia))
     };
-  }).sort((a, b) => (b.eficiencia ?? -1) - (a.eficiencia ?? -1) || b.ops - a.ops || b.horas_servico - a.horas_servico)
+  }).sort((a, b) => (b.eficiencia ?? -1) - (a.eficiencia ?? -1) || (b.pct_no_padrao ?? -1) - (a.pct_no_padrao ?? -1)
+    || b.ops - a.ops || b.horas_servico - a.horas_servico)
     .map((r, i) => ({ pos: i + 1, ...r }));
 
   // Produtos que mais consomem tempo (OPs encerradas válidas). Eficiência do produto
@@ -271,6 +293,23 @@ function serieMensal(linhas, meses = 12, agora = new Date()) {
   return out.map(({ efs, ...o }) => ({ ...o, eficiencia: mediana(efs) }));
 }
 
+// Tempo padrão sugerido para UM produto, a partir das OPs dele (linhas já calculadas).
+// Conta OP encerrada com tempo real plausível (1 min ≤ real ≤ limite de dias) e quantidade > 0;
+// NÃO exige tempo padrão cadastrado (serve para cadastrar o primeiro). Tempos em segundos por unidade.
+function sugerirTempoPadrao(linhas, param = PARAM_PADRAO) {
+  const limiteSeg = (num(param.limiteDias) ?? PARAM_PADRAO.limiteDias) * 86400;
+  const porUn = linhas
+    .filter((l) => !ehServico(l) && l.calc.status === STATUS.ENCERRADO && l.calc.qtd > 0
+      && l.calc.treal_seg >= TEMPO_MINIMO_SEG && l.calc.treal_seg <= limiteSeg)
+    .map((l) => l.calc.treal_seg / l.calc.qtd);
+  return {
+    ops: porUn.length,
+    real_unit_mediano: mediana(porUn),
+    melhor_unit: porUn.length ? Math.min(...porUn) : null,
+    sugestao_unit: porUn.length >= SUGESTAO_MIN_OPS ? percentil(porUn, SUGESTAO_PERCENTIL) : null
+  };
+}
+
 // 'YYYY-MM' no fuso de Brasília (a VPS roda em UTC).
 function mesDe(d) {
   const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).formatToParts(d);
@@ -288,6 +327,7 @@ const numOp = (c) => {
 };
 
 module.exports = {
-  TIPO, STATUS, RESULTADO, SITUACAO, PARAM_PADRAO, LIMITE_EF_SERVICO,
-  mediana, classificar, calcularApontamento, montarPainel, serieMensal, mesDe, codProduto, numOp
+  TIPO, STATUS, RESULTADO, SITUACAO, PARAM_PADRAO, LIMITE_EF_SERVICO, TETO_EFICIENCIA,
+  mediana, percentil, classificar, calcularApontamento, montarPainel, serieMensal, sugerirTempoPadrao,
+  mesDe, codProduto, numOp
 };

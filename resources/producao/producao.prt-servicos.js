@@ -26,7 +26,7 @@ module.exports = (app) => ({
         if (!porServ.has(l.servico_id)) porServ.set(l.servico_id, { encerrados: 0, efs: [] });
         const p = porServ.get(l.servico_id);
         if (l.calc.status === P.STATUS.ENCERRADO) p.encerrados += 1;
-        if (l.calc.valido) p.efs.push(l.calc.eficiencia);
+        if (l.calc.valido) p.efs.push(l.calc.eficiencia_bruta); // sem o teto: diagnóstico do padrão
       }
       return res.json({
         servicos: rows.map((s) => {
