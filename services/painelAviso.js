@@ -157,10 +157,12 @@ const porId = (a, b) => String(a).localeCompare(String(b), undefined, { numeric:
 
 function escolherCards({ setores, ciclos, setorPorUsuario, naFaseDesde = new Map(), promessas = [], repasses = [], pipesComErro = new Set(), agora, limite = 5 }) {
   const alvo = new Set(setores);
-  const comPromessa = new Set(promessas.filter(p => p.status === 'ABERTA').map(p => trim(p.card_id)));
+  // promessa vale para o setor de quem prometeu (spec: "dele ou de outro gestor do mesmo setor")
+  const doSetor = (p) => !trim(p.setor) || alvo.has(trim(p.setor));
+  const comPromessa = new Set(promessas.filter(p => p.status === 'ABERTA' && doSetor(p)).map(p => trim(p.card_id)));
   const repassados = new Set(repasses.filter(r => r.status === 'REPASSADA').map(r => trim(r.card_id)));
   const vencida = new Map();
-  promessas.filter(p => p.status === 'VENCEU' && p.acao !== 'REPASSAR')
+  promessas.filter(p => p.status === 'VENCEU' && p.acao !== 'REPASSAR' && doSetor(p))
     .forEach(p => { const k = trim(p.card_id); if (!vencida.has(k) || diaDe(p.prazo) > diaDe(vencida.get(k).prazo)) vencida.set(k, p); });
 
   const elegiveis = new Map();
@@ -206,17 +208,22 @@ function escolherCards({ setores, ciclos, setorPorUsuario, naFaseDesde = new Map
 const ACOES_COM_PRAZO = ['COBRAR', 'REDISTRIBUIR', 'ENCERRAR'];
 const FINAIS = ['ANDOU', 'ANDOU_ATRASO', 'CANCELADA', 'REPASSADA', 'ATENDIDA'];
 
-function avaliarPromessa({ promessa: p, eventos, ciclo, agora }) {
+// lidoEm = leitura do Pipefy que alimentou o aviso. Card que andou entre ela e a
+// ciência (a página ainda o mostrava pendente) não conta a favor nem contra.
+function avaliarPromessa({ promessa: p, eventos, ciclo, agora, lidoEm = null }) {
   if (FINAIS.includes(p.status) || p.acao === 'REPASSAR') return { status: p.status, em: null, motivo: null };
   const desde = ms(p.criado_em);
   const conta = (e) => e.tipo === 'MUDOU_FASE' || e.tipo === 'CONCLUIU'
     || (p.acao === 'REDISTRIBUIR' && e.tipo === 'MUDOU_RESP')
     || (p.acao === 'ENCERRAR' && e.tipo === 'SAIU' && e.para === 'EXCLUIDO');
-  const [primeiro] = eventos.filter(e => trim(e.card_id) === trim(p.card_id) && ms(e.em) > desde && conta(e))
-    .sort((a, b) => ms(a.em) - ms(b.em));
+  const doCard = eventos.filter(e => trim(e.card_id) === trim(p.card_id) && conta(e));
+  const [primeiro] = doCard.filter(e => ms(e.em) > desde).sort((a, b) => ms(a.em) - ms(b.em));
   const fimPrazo = meiaNoite(somarDias(diaDe(p.prazo), 1));
   if (primeiro) {
     return { status: ms(primeiro.em) < fimPrazo.getTime() ? 'ANDOU' : 'ANDOU_ATRASO', em: new Date(primeiro.em).toISOString(), motivo: primeiro.tipo };
+  }
+  if (lidoEm && doCard.some(e => ms(e.em) > ms(lidoEm) && ms(e.em) <= desde)) {
+    return { status: 'CANCELADA', em: new Date(agora).toISOString(), motivo: 'RESOLVIDO_ANTES_DA_CIENCIA' };
   }
   if (ciclo && ['EXCLUIDO', 'SAIU', 'FORA'].includes(ciclo.situacao)) {
     return { status: 'CANCELADA', em: new Date(agora).toISOString(), motivo: `CARD_${ciclo.situacao}` };

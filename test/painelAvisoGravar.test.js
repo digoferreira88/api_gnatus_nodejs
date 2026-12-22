@@ -171,6 +171,22 @@ test('processo com erro antes das 12h: espera só quem tem card nele; depois sai
   assert.ok(!lista.some(c => c.card_id === contas.card_id));
 });
 
+test('processo com erro e a leitura das 12h não veio: a partir das 13h sai com o aviso do processo, sem perder a semana', op, async () => {
+  await cenario();
+  await leitura('2027-01-11T09:00:00Z', ['Contas']);
+  await card({ atrasado: true });
+  const contas = await card({ responsaveis: ['Pedro'], expirado: true, pipe_id: '20' });
+  const s = suriFalso();
+  await G.executar({ services: { Pg } }, new Date('2027-01-11T15:50:00Z'), { enviar: s.enviar });   // 12h50, sem leitura das 12h
+  assert.deepEqual((await avisos()).map(a => a.gestor_id), ['g1']);
+  await G.executar({ services: { Pg } }, new Date('2027-01-11T16:05:00Z'), { enviar: s.enviar });   // 13h05
+  const g2 = (await avisos()).find(a => a.gestor_id === 'g2');
+  assert.ok(g2, 'g2 recebe mesmo sem a leitura das 12h');
+  assert.deepEqual(g2.dados.avisos, ['processo Contas com dados de 08/01']);
+  const lista = await sql(`SELECT card_id FROM tab_painel_aviso_card WHERE aviso_id = $1`, [g2.id]);
+  assert.ok(!lista.some(c => c.card_id === contas.card_id));
+});
+
 test('lembrete: só no dia, só sem ciência, uma vez', op, async () => {
   await cenario();
   await leitura('2027-01-11T09:00:00Z');
@@ -256,6 +272,33 @@ test('ciência: recusada sem ação; aceita grava as promessas; depois não muda
   const pagina = await G.carregarPagina(Pg, g1.token, TER);
   assert.equal(pagina.aviso.ciencia.tipo, 'COMPLETA');
   assert.equal(pagina.cards[0].promessa.acao, 'COBRAR');
+});
+
+test('repasse só para área com gestor ativo (senão o card some de todas as listas)', op, async () => {
+  await cenario();
+  await sql(`INSERT INTO tab_painel_setor (nome, ordem) VALUES ('COMPRAS', 92) ON CONFLICT (nome) DO NOTHING`);   // sem gestor
+  const c1 = await card({ atrasado: true });
+  const { g1 } = await enviarSegunda();
+  const pagina = await G.carregarPagina(Pg, g1.token, TER);
+  assert.ok(pagina.setoresRepasse.includes('FIN'));
+  assert.ok(!pagina.setoresRepasse.includes('COMPRAS'));
+  const r = await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'REPASSAR', setorDestino: 'COMPRAS' }], TER);
+  assert.equal(r.status, 400);
+  assert.equal((await sql(`SELECT 1 FROM tab_painel_aviso_promessa`)).length, 0);
+});
+
+test('card concluído antes da ciência (a leitura ainda não tinha visto): a promessa sai neutra', op, async () => {
+  await cenario();
+  const c1 = await card({ atrasado: true });
+  const { g1 } = await enviarSegunda();
+  const ok = await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'COBRAR', prazo: '2027-01-15' }], TER);
+  assert.equal(ok.ok, true);
+  // a leitura das 12h de terça grava a conclusão com a hora real do Pipefy: 09h, antes da ciência das 10h
+  await sql(`INSERT INTO tab_painel_card_evento (card_id, pipe_id, tipo, em, responsaveis) VALUES ($1, '10', 'CONCLUIU', '2027-01-12T12:00:00Z', '{João}')`, [c1.card_id]);
+  await sql(`UPDATE tab_painel_card_ciclo SET situacao = 'CONCLUIDO' WHERE card_id = $1`, [c1.card_id]);
+  await G.atualizarPromessas(Pg, new Date('2027-01-20T12:00:00Z'));
+  const [p] = await sql(`SELECT status, motivo FROM tab_painel_aviso_promessa WHERE card_id = $1`, [c1.card_id]);
+  assert.deepEqual([p.status, p.motivo], ['CANCELADA', 'RESOLVIDO_ANTES_DA_CIENCIA']);
 });
 
 test('dois gestores do mesmo setor: o primeiro assume, o segundo fica "sem cards próprios"', op, async () => {

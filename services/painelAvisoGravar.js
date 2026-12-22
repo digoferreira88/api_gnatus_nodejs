@@ -216,7 +216,8 @@ async function gerarAvisos(Pg, { ciclo, agora, cfg, leitura, gestorIds = null, t
     if (gestorIds && !gestorIds.includes(id)) continue;
     if (jaTem.has(id)) { resumo.existentes++; continue; }
     const setores = (g.setores || []).map(trim);
-    if (!leitura.depoisDas12 && leitura.pipesComErro.length) {
+    // espera a leitura das 12h; se ela não vier até as 13h, sai com o que tem (e o aviso do processo)
+    if (!leitura.depoisDas12 && leitura.pipesComErro.length && horaEm(agora) < '13:00') {
       const erro = new Set(leitura.pipesComErro.map(p => p.id));
       const temCard = base.ciclos.some(c => erro.has(trim(c.pipe_id)) && A.aberto(c)
         && A.setoresDoCard(c, base.setorPorUsuario).some(s => setores.includes(s)));
@@ -304,10 +305,11 @@ async function enviarLembretes(Pg, { ciclo, enviar, cfg }) {
 // saiu do setor: a promessa em aberto é encerrada sem contar contra ele.
 async function atualizarPromessas(Pg, agora) {
   const ps = await Pg.connectAndQuery(`
-    SELECT * FROM tab_painel_aviso_promessa WHERE NOT teste AND status IN ('ABERTA', 'VENCEU') AND acao <> 'REPASSAR'`, {});
+    SELECT p.*, a.lido_em AS aviso_lido_em FROM tab_painel_aviso_promessa p JOIN tab_painel_aviso a ON a.id = p.aviso_id
+     WHERE NOT p.teste AND p.status IN ('ABERTA', 'VENCEU') AND p.acao <> 'REPASSAR'`, {});
   if (!ps.length) return { mudaram: 0 };
   const ids = [...new Set(ps.map(p => trim(p.card_id)))];
-  const desde = new Date(Math.min(...ps.map(p => new Date(p.criado_em).getTime())));
+  const desde = new Date(Math.min(...ps.map(p => new Date(p.aviso_lido_em || p.criado_em).getTime())));
   const [eventos, ciclos, vinculos] = await Promise.all([
     Pg.connectAndQuery(`SELECT card_id, tipo, em, para FROM tab_painel_card_evento WHERE card_id = ANY(@ids::text[]) AND em > @desde`, { ids, desde }),
     Pg.connectAndQuery(`SELECT card_id, situacao FROM tab_painel_card_ciclo WHERE card_id = ANY(@ids::text[])`, { ids }),
@@ -320,7 +322,7 @@ async function atualizarPromessas(Pg, agora) {
   const noSetor = new Set(vinculos.map(v => `${trim(v.gestor_id)}|${trim(v.nome)}`));
   let mudaram = 0;
   for (const p of ps) {
-    let r = A.avaliarPromessa({ promessa: p, eventos: eventos.filter(e => trim(e.card_id) === trim(p.card_id)), ciclo: cicloDe.get(trim(p.card_id)), agora });
+    let r = A.avaliarPromessa({ promessa: p, eventos: eventos.filter(e => trim(e.card_id) === trim(p.card_id)), ciclo: cicloDe.get(trim(p.card_id)), agora, lidoEm: p.aviso_lido_em });
     if (r.status === 'ABERTA' && p.status === 'ABERTA' && p.setor && !noSetor.has(`${trim(p.gestor_id)}|${trim(p.setor)}`)) {
       r = { status: 'CANCELADA', em: new Date(agora).toISOString(), motivo: 'GESTOR_SAIU_DO_SETOR' };
     }
@@ -429,7 +431,7 @@ async function carregarPagina(Pg, token, agora = new Date()) {
   if (!a) return { estado: 'INVALIDO' };
   if (await substituido(q, a)) return { estado: 'SUBSTITUIDO', gestor: A.primeiroNome(a.gestor_nome) };
   const hoje = A.diaEm(agora);
-  const [cards, setores] = await Promise.all([cardsComEstado(q, a), q(`SELECT nome FROM tab_painel_setor ORDER BY nome`)]);
+  const [cards, setores] = await Promise.all([cardsComEstado(q, a), q(SETORES_COM_GESTOR)]);
   const { cards: _lista, ...dados } = a.dados || {};
   return {
     estado: 'ATUAL',
@@ -443,6 +445,14 @@ async function carregarPagina(Pg, token, agora = new Date()) {
     hoje, prazoSugerido: A.somarDias(hoje, 7), prazoMax: A.somarDias(hoje, 30)
   };
 }
+
+// Destino de "depende de outra área": só área com gestor ativo. Sem gestor, o
+// repasse nunca chegaria a ninguém e o card sumiria de todas as listas.
+const SETORES_COM_GESTOR = `
+  SELECT DISTINCT s.nome FROM tab_painel_setor s
+    JOIN tab_painel_setor_gestor sg ON sg.setor_id = s.id
+    JOIN tab_painel_gestor g ON g.record_id = sg.gestor_id AND g.no_pipefy
+   ORDER BY s.nome`;
 
 // Registra a ciência. Uma por aviso, sem edição. Gestores do mesmo ciclo entram em
 // fila (trava por ciclo): o primeiro que registra assume o card.
@@ -458,7 +468,7 @@ async function registrarCiencia(Pg, token, respostas, agora = new Date()) {
     if (a.ciencia_em) return { status: 409, erro: 'A ciência deste aviso já foi registrada.' };
     if (await substituido(q, a)) return { status: 410, erro: 'Este aviso já foi substituído por um mais novo.' };
     const cards = await cardsComEstado(q, a);
-    const setores = (await q(`SELECT nome FROM tab_painel_setor`)).map(s => trim(s.nome));
+    const setores = (await q(SETORES_COM_GESTOR)).map(s => trim(s.nome));
     const v = A.validarCiencia({ cards, respostas, hoje: A.diaEm(agora), setoresValidos: setores, setoresProprios: a.setores || [] });
     if (!v.ok) return { status: 400, erro: v.erro };
     for (const p of v.promessas) {

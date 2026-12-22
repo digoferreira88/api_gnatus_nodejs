@@ -158,6 +158,16 @@ test('lista: promessa aberta tira o card; repasse vem primeiro com quem repassou
   assert.deepEqual([l[0].repasseDe, l[0].repassadoPor], [7, 'Carla']);
 });
 
+test('lista: promessa em aberto tira o card só do próprio setor; a outra área do card continua vendo', () => {
+  const dois = ciclo({ atrasado: true, responsaveis: ['João', 'Pedro'] });   // EXPEDIÇÃO e SAC
+  const promessas = [{ id: 7, card_id: dois.card_id, status: 'ABERTA', acao: 'COBRAR', prazo: '2027-01-15', setor: 'EXPEDIÇÃO' }];
+  assert.deepEqual(escolher([dois], { promessas }).map(c => c.cardId), []);
+  assert.deepEqual(escolher([dois], { promessas, setores: ['SAC'] }).map(c => c.cardId), [dois.card_id]);
+  const venceu = [{ ...promessas[0], status: 'VENCEU' }];   // a promessa vencida é cobrada de quem prometeu
+  assert.equal(escolher([dois], { promessas: venceu })[0].prometidoPara, '2027-01-15');
+  assert.equal(escolher([dois], { promessas: venceu, setores: ['SAC'] })[0].prometidoPara, null);
+});
+
 test('lista: promessa vencida sem andar volta com "prometido para"', () => {
   const venceu = ciclo({ atrasado: true }), outro = ciclo({ expirado: true, vencimento: '2026-12-01T12:00:00Z' });
   const l = escolher([outro, venceu], { promessas: [{ id: 3, card_id: venceu.card_id, status: 'VENCEU', acao: 'COBRAR', prazo: '2027-01-08' }] });
@@ -172,6 +182,17 @@ const avaliar = (p, eventos, agora = new Date('2027-01-13T12:00:00Z'), situacao 
 test('andou: mudou de fase depois da promessa; antes dela não conta', () => {
   assert.equal(avaliar(prom(), [ev500('MUDOU_FASE', '2027-01-11T13:00:00Z')]).status, 'ABERTA');
   assert.deepEqual(avaliar(prom(), [ev500('MUDOU_FASE', '2027-01-12T13:00:00Z')]), { status: 'ANDOU', em: '2027-01-12T13:00:00.000Z', motivo: 'MUDOU_FASE' });
+});
+
+test('card que andou entre a leitura do aviso e a ciência: promessa sai neutra, não vence contra o gestor', () => {
+  const lidoEm = '2027-01-11T09:00:00Z';   // dados do aviso; ciência às 14h; equipe concluiu às 12h
+  const antes = [ev500('CONCLUIU', '2027-01-11T12:00:00Z')];
+  const tarde = new Date('2027-01-20T12:00:00Z');
+  assert.deepEqual(A.avaliarPromessa({ promessa: prom(), eventos: antes, ciclo: { situacao: 'CONCLUIDO' }, agora: tarde, lidoEm }),
+    { status: 'CANCELADA', em: tarde.toISOString(), motivo: 'RESOLVIDO_ANTES_DA_CIENCIA' });
+  assert.equal(A.avaliarPromessa({ promessa: prom({ status: 'VENCEU' }), eventos: [ev500('MUDOU_FASE', '2027-01-11T12:00:00Z')], ciclo: { situacao: 'ABERTO' }, agora: tarde, lidoEm }).status, 'CANCELADA');
+  // antes da leitura do aviso não conta (o aviso já mostrava o card naquele estado)
+  assert.equal(A.avaliarPromessa({ promessa: prom(), eventos: [ev500('MUDOU_FASE', '2027-01-11T08:00:00Z')], ciclo: { situacao: 'ABERTO' }, agora: tarde, lidoEm }).status, 'VENCEU');
 });
 
 test('trocar o responsável só vale para "redistribuir"; excluir só para "encerrar"', () => {
