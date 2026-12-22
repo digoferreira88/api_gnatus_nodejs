@@ -195,12 +195,14 @@ async function inserirAviso(Pg, { ciclo, tipo, mesRef, gestor, whatsapp, setores
 
 // Gera os avisos do ciclo. Idempotente: gestor que já tem aviso no ciclo é pulado.
 // Com processo com erro e antes da leitura das 12h, o gestor que tem card nele espera.
-async function gerarAvisos(Pg, { ciclo, agora, cfg, leitura, gestorIds = null, teste = false, telefone = null }) {
+async function gerarAvisos(Pg, { ciclo, agora, cfg, leitura, gestorIds = null, teste = false, telefone = null, tipoTeste = 'SEMANAL' }) {
   cfg = cfg || await lerConfig(Pg);
   const [{ houve }] = await Pg.connectAndQuery(
     `SELECT EXISTS (SELECT 1 FROM tab_painel_aviso WHERE NOT teste AND ciclo < @ciclo::date) AS houve`, { ciclo });
+  const mesPassado = A.somarDias(`${ciclo.slice(0, 7)}-01`, -1).slice(0, 7) + '-01';
   let { fechamento, mesRef } = A.ehFechamento(ciclo, cfg);
-  if (!houve && !fechamento) { fechamento = true; mesRef = A.somarDias(`${ciclo.slice(0, 7)}-01`, -1).slice(0, 7) + '-01'; }   // 1º envio fecha o mês anterior
+  if (teste) { fechamento = tipoTeste === 'FECHAMENTO'; mesRef = fechamento ? mesPassado : null; }   // teste: o tipo escolhido na tela
+  else if (!houve && !fechamento) { fechamento = true; mesRef = mesPassado; }   // 1º envio fecha o mês anterior
   const tipo = fechamento ? 'FECHAMENTO' : 'SEMANAL';
   const periodos = A.periodos({ agora, fechamento, mesRef });
   const base = await carregarBase(Pg, { cfg, ciclo, agora, periodos });
@@ -372,7 +374,179 @@ async function executar(app, agora = new Date(), deps = {}) {
   return resumo;
 }
 
+// ---------- página do gestor ----------
+const TOKEN_RE = /^[A-Za-z0-9_-]{20,40}$/;
+const linkCard = (id) => `https://app.pipefy.com/open-cards/${id}`;
+const porPool = (Pg) => (s, p = []) => Pg.pool.query(s, p).then(r => r.rows);
+const porCliente = (cli) => (s, p = []) => cli.query(s, p).then(r => r.rows);
+
+async function substituido(q, a) {
+  if (a.teste) return false;
+  const r = await q(`SELECT 1 FROM tab_painel_aviso WHERE gestor_id = $1 AND NOT teste AND ciclo > $2 LIMIT 1`, [a.gestor_id, a.ciclo]);
+  return r.length > 0;
+}
+
+// Situação de cada card da lista agora: REGISTRADO (ação dele), ASSUMIDO (outro
+// gestor registrou no mesmo ciclo), RESOLVIDO (andou, saiu ou mudou de setor desde
+// o envio) ou PENDENTE (pede ação).
+async function cardsComEstado(q, a) {
+  const cards = await q(`SELECT * FROM tab_painel_aviso_card WHERE aviso_id = $1 ORDER BY ordem`, [a.id]);
+  if (!cards.length) return [];
+  const ids = cards.map(c => trim(c.card_id));
+  const [ciclos, usuarios, proms] = await Promise.all([
+    q(`SELECT card_id, situacao, fase_id, responsaveis FROM tab_painel_card_ciclo WHERE card_id = ANY($1::text[])`, [ids]),
+    q(`SELECT u.usuario_nome, s.nome AS setor FROM tab_painel_usuario_setor u JOIN tab_painel_setor s ON s.id = u.setor_id`),
+    a.teste
+      ? q(`SELECT * FROM tab_painel_aviso_promessa WHERE aviso_id = $1`, [a.id])
+      : q(`SELECT * FROM tab_painel_aviso_promessa WHERE NOT teste AND ciclo = $1 AND card_id = ANY($2::text[])`, [a.ciclo, ids])
+  ]);
+  const cicloDe = new Map(ciclos.map(c => [trim(c.card_id), c]));
+  const setorPorUsuario = new Map(usuarios.map(u => [trim(u.usuario_nome), trim(u.setor)]));
+  return cards.map(c => {
+    const id = trim(c.card_id);
+    const agora = cicloDe.get(id);
+    const minha = proms.find(p => trim(p.card_id) === id && Number(p.aviso_id) === Number(a.id));
+    const outra = proms.find(p => trim(p.card_id) === id && Number(p.aviso_id) !== Number(a.id));
+    const saiuDoSetor = agora && !c.repasse_de && !A.setoresDoCard(agora, setorPorUsuario).some(s => (a.setores || []).includes(s));
+    const resolvido = !agora || agora.situacao !== 'ABERTO' || (agora.fase_id && c.fase_id && trim(agora.fase_id) !== trim(c.fase_id)) || saiuDoSetor;
+    return {
+      cardId: id, titulo: trim(c.titulo), setor: trim(c.setor), situacao: c.situacao, dias: c.dias, responsaveis: c.responsaveis || [],
+      repassadoPor: c.repassado_por || null, prometidoPara: c.prometido_para ? A.diaDe(c.prometido_para) : null, link: linkCard(id),
+      estado: minha ? 'REGISTRADO' : outra ? 'ASSUMIDO' : resolvido ? 'RESOLVIDO' : 'PENDENTE',
+      assumidoPor: outra && !minha ? trim(outra.gestor_nome) : null,
+      promessa: minha ? { acao: minha.acao, prazo: minha.prazo ? A.diaDe(minha.prazo) : null, setorDestino: minha.setor_destino, obs: minha.obs, status: minha.status } : null
+    };
+  });
+}
+
+async function carregarPagina(Pg, token, agora = new Date()) {
+  token = trim(token);
+  if (!TOKEN_RE.test(token)) return { estado: 'INVALIDO' };
+  const q = porPool(Pg);
+  const [a] = await q(`
+    UPDATE tab_painel_aviso SET aberturas = aberturas + 1, aberto_em = COALESCE(aberto_em, $2)
+     WHERE token = $1 RETURNING *`, [token, agora]);
+  if (!a) return { estado: 'INVALIDO' };
+  if (await substituido(q, a)) return { estado: 'SUBSTITUIDO', gestor: A.primeiroNome(a.gestor_nome) };
+  const hoje = A.diaEm(agora);
+  const [cards, setores] = await Promise.all([cardsComEstado(q, a), q(`SELECT nome FROM tab_painel_setor ORDER BY nome`)]);
+  const { cards: _lista, ...dados } = a.dados || {};
+  return {
+    estado: 'ATUAL',
+    aviso: {
+      tipo: a.tipo, ciclo: A.diaDe(a.ciclo), mesRef: a.mes_ref ? A.diaDe(a.mes_ref) : null, teste: a.teste,
+      gestor: A.primeiroNome(a.gestor_nome), setores: a.setores || [], dados,
+      ciencia: a.ciencia_em ? { em: new Date(a.ciencia_em).toISOString(), tipo: a.ciencia_tipo } : null
+    },
+    cards,
+    setoresRepasse: setores.map(s => trim(s.nome)).filter(s => !(a.setores || []).includes(s)),
+    hoje, prazoSugerido: A.somarDias(hoje, 7), prazoMax: A.somarDias(hoje, 30)
+  };
+}
+
+// Registra a ciência. Uma por aviso, sem edição. Gestores do mesmo ciclo entram em
+// fila (trava por ciclo): o primeiro que registra assume o card.
+async function registrarCiencia(Pg, token, respostas, agora = new Date()) {
+  token = trim(token);
+  if (!TOKEN_RE.test(token)) return { status: 404, erro: 'Link inválido.' };
+  const [pre] = await Pg.connectAndQuery(`SELECT ciclo FROM tab_painel_aviso WHERE token = @t`, { t: token });
+  if (!pre) return { status: 404, erro: 'Link inválido.' };
+  return Pg.withTransaction(async (cli) => {
+    const q = porCliente(cli);
+    await cli.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`painel_aviso:${A.diaDe(pre.ciclo)}`]);
+    const [a] = await q(`SELECT * FROM tab_painel_aviso WHERE token = $1 FOR UPDATE`, [token]);
+    if (a.ciencia_em) return { status: 409, erro: 'A ciência deste aviso já foi registrada.' };
+    if (await substituido(q, a)) return { status: 410, erro: 'Este aviso já foi substituído por um mais novo.' };
+    const cards = await cardsComEstado(q, a);
+    const setores = (await q(`SELECT nome FROM tab_painel_setor`)).map(s => trim(s.nome));
+    const v = A.validarCiencia({ cards, respostas, hoje: A.diaEm(agora), setoresValidos: setores, setoresProprios: a.setores || [] });
+    if (!v.ok) return { status: 400, erro: v.erro };
+    for (const p of v.promessas) {
+      const c = cards.find(x => x.cardId === p.cardId);
+      const [ciclo] = await q(`SELECT pipe_id FROM tab_painel_card_ciclo WHERE card_id = $1`, [p.cardId]);
+      await q(`
+        INSERT INTO tab_painel_aviso_promessa (aviso_id, ciclo, teste, card_id, pipe_id, gestor_id, gestor_nome, setor, acao, prazo, setor_destino, obs, criado_em, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        ON CONFLICT (ciclo, card_id) WHERE NOT teste DO NOTHING`,
+      [a.id, a.ciclo, a.teste, p.cardId, trim(ciclo?.pipe_id) || '', a.gestor_id, a.gestor_nome, c.setor || null, p.acao, p.prazo,
+        p.setorDestino, p.obs, agora, p.acao === 'REPASSAR' ? 'REPASSADA' : 'ABERTA']);
+    }
+    await q(`UPDATE tab_painel_aviso SET ciencia_em = $2, ciencia_tipo = $3 WHERE id = $1`, [a.id, agora, v.tipo]);
+    return { status: 200, ok: true, tipo: v.tipo };
+  });
+}
+
+// ---------- tela de configuração (perm 10005) ----------
+async function enviarTeste(Pg, { gestorId, telefone, tipo = 'SEMANAL', enviar, agora = new Date() }) {
+  const fone = require('./suri').normalizePhone(telefone);
+  if (!fone) return { ok: false, erro: 'Telefone inválido: informe DDD e número.' };
+  const cfg = await lerConfig(Pg);
+  const leitura = await ultimaLeitura(Pg);
+  if (!leitura) return { ok: false, erro: 'Ainda não há leitura do Pipefy para montar o aviso.' };
+  const r = await gerarAvisos(Pg, {
+    ciclo: A.diaEm(agora), agora, cfg, leitura, gestorIds: [trim(gestorId)], teste: true, telefone: fone,
+    tipoTeste: tipo === 'FECHAMENTO' ? 'FECHAMENTO' : 'SEMANAL'
+  });
+  if (!r.ids.length) return { ok: false, erro: 'Gestor não encontrado, inativo ou sem setor vinculado.' };
+  await enviarPendentes(Pg, { ids: r.ids, enviar, cfg });
+  const [a] = await Pg.connectAndQuery(`SELECT token, status, erro FROM tab_painel_aviso WHERE id = @id`, { id: r.ids[0] });
+  return { ok: a.status === 'ENVIADO', link: linkDo(a.token), erro: a.erro || null };
+}
+
+async function reenviar(Pg, { avisoId, enviar }) {
+  const [a] = await Pg.connectAndQuery(`
+    SELECT a.id, a.status, a.teste, a.whatsapp, g.whatsapp AS whatsapp_atual
+      FROM tab_painel_aviso a LEFT JOIN tab_painel_gestor g ON g.record_id = a.gestor_id
+     WHERE a.id = @id`, { id: Number(avisoId) });
+  if (!a) return { ok: false, erro: 'Aviso não encontrado.' };
+  if (!['ERRO', 'SEM_WHATSAPP'].includes(a.status)) return { ok: false, erro: `Este aviso está ${a.status}: só se reenvia o que não saiu.` };
+  const fone = a.teste ? a.whatsapp : require('./suri').normalizePhone(a.whatsapp_atual);
+  if (!fone) return { ok: false, erro: 'O gestor continua sem WhatsApp válido na database GESTORES do Pipefy.' };
+  const [ok] = await Pg.connectAndQuery(`
+    UPDATE tab_painel_aviso SET status = 'PENDENTE', whatsapp = @fone, erro = NULL WHERE id = @id AND status = @antes RETURNING id`,
+  { id: a.id, fone, antes: a.status });
+  if (!ok) return { ok: false, erro: 'O aviso mudou enquanto isso; atualize a tela.' };
+  await enviarPendentes(Pg, { ids: [a.id], enviar });
+  const [depois] = await Pg.connectAndQuery(`SELECT status, erro FROM tab_painel_aviso WHERE id = @id`, { id: a.id });
+  return { ok: depois.status === 'ENVIADO', erro: depois.erro || null };
+}
+
+async function resumoConfig(Pg, agora = new Date()) {
+  const cfg = await lerConfig(Pg);
+  const hoje = A.diaEm(agora);
+  let proximo = null;
+  for (let i = 0; i < 60 && !proximo; i++) {
+    const c = A.cicloDaSemana(A.somarDias(hoje, 7 * i), cfg);
+    if (c >= hoje && c >= cfg.primeiroEnvio) proximo = c;
+  }
+  const [ult] = await Pg.connectAndQuery(`SELECT MAX(ciclo) AS ciclo FROM tab_painel_aviso WHERE NOT teste`, {});
+  const ciclo = ult && ult.ciclo ? A.diaDe(ult.ciclo) : null;
+  const [avisos, testes, gestores, leitura] = await Promise.all([
+    ciclo ? Pg.connectAndQuery(`
+      SELECT id, gestor_id, gestor_nome, setores, tipo, status, erro, tentativas, enviado_em, aberto_em, aberturas,
+             ciencia_em, ciencia_tipo, lembrete_status, lembrete_em, lembrete_erro
+        FROM tab_painel_aviso WHERE ciclo = @ciclo::date AND NOT teste ORDER BY gestor_nome`, { ciclo }) : [],
+    Pg.connectAndQuery(`SELECT id, gestor_nome, tipo, criado_em, status, erro, token FROM tab_painel_aviso WHERE teste ORDER BY id DESC LIMIT 5`, {}),
+    Pg.connectAndQuery(`
+      SELECT g.record_id AS id, g.nome, g.whatsapp IS NOT NULL AS tem_whatsapp, array_agg(s.nome ORDER BY s.nome) AS setores
+        FROM tab_painel_gestor g
+        JOIN tab_painel_setor_gestor sg ON sg.gestor_id = g.record_id
+        JOIN tab_painel_setor s ON s.id = sg.setor_id
+       WHERE g.no_pipefy GROUP BY g.record_id, g.nome, g.whatsapp ORDER BY g.nome`, {}),
+    ultimaLeitura(Pg)
+  ]);
+  return {
+    config: cfg,
+    proximoEnvio: proximo, proximoLembrete: proximo ? A.diaDoLembrete(proximo, cfg.feriados) : null,
+    ciclo, avisos,
+    testes: testes.map(({ token, ...t }) => ({ ...t, link: linkDo(token) })),
+    gestores: gestores.map(g => ({ id: trim(g.id), nome: trim(g.nome), setores: g.setores, temWhatsapp: g.tem_whatsapp })),
+    ultimaLeitura: leitura ? new Date(leitura.lidoEm).toISOString() : null
+  };
+}
+
 module.exports = {
   lerConfig, salvarConfig, leituraDoDia, ultimaLeitura, gerarAvisos, enviarPendentes, enviarLembretes, atualizarPromessas, executar,
+  carregarPagina, registrarCiencia, enviarTeste, reenviar, resumoConfig,
   linkDo, horaEm, mensagem, carregarBase
 };

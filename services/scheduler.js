@@ -301,6 +301,9 @@ const CRON_PIPEFY_USO = '*/10 * * * *';
 // Padrão: 06h, 12h e 18h, seg-sex (3 leituras/dia; ~43 chamadas cada = ~2,8 mil/mês). Custo de cada uma
 // em tab_painel_pipefy_sync.requisicoes. PAINEL_PIPEFY_ATIVO=0 desliga.
 const CRON_PAINEL_PIPEFY = process.env.CRON_PAINEL_PIPEFY || '0 6,12,18 * * 1-5';
+// Avisos aos gestores: a cada 15 min, 07h-20h de Brasília, dias úteis (o próprio job
+// confere se está ligado, o dia e a hora do envio).
+const CRON_PAINEL_AVISO = process.env.CRON_PAINEL_AVISO || '5,20,35,50 7-20 * * 1-5';
 
 // NPS pós-venda: pedidos faturados (estatus 99) -> convite + WhatsApp. Comercial,
 // de hora em hora (só roda com o módulo ATIVO + template Suri configurado).
@@ -521,6 +524,25 @@ function start(app) {
     });
     PipefyPainel.definirAgenda(jobs.painelPipefy);   // a tela mostra a próxima leitura
     console.log(`[scheduler] painel-pipefy agendado: cron "${CRON_PAINEL_PIPEFY}" (America/Sao_Paulo)`);
+  }
+
+  // Avisos semanais aos gestores (Gestão à Vista, migration 162). O job roda a cada
+  // 15 min e decide sozinho: com o aviso DESLIGADO na tela (padrão) não faz nada; no
+  // dia do envio gera e manda os avisos depois da hora configurada, se houver
+  // leitura do Pipefy do dia; no dia do lembrete, o lembrete. Horário de BRASÍLIA.
+  // PAINEL_AVISO_JOB=0 nem agenda.
+  if (jobs.painelAviso) jobs.painelAviso.cancel();
+  if (String(process.env.PAINEL_AVISO_JOB || '1') !== '0') {
+    jobs.painelAviso = schedule.scheduleJob({ rule: CRON_PAINEL_AVISO, tz: 'America/Sao_Paulo' }, async () => {
+      try {
+        const r = await require('./painelAvisoGravar').executar(app);
+        const fezAlgo = r.gerados || r.envio || r.lembretes || (r.promessas && r.promessas.mudaram);
+        if (!r.desligado && fezAlgo) console.log('[scheduler] painel-aviso:', JSON.stringify(r));
+      } catch (err) {
+        console.error('[scheduler] erro no painel-aviso:', err.message);
+      }
+    });
+    console.log(`[scheduler] painel-aviso agendado: cron "${CRON_PAINEL_AVISO}" (America/Sao_Paulo; envia só se ligado na tela)`);
   }
 
   // RHP × OneDrive: conserta o link do PDF que o Zap externo deixou como "Erro no

@@ -210,3 +210,113 @@ test('promessa anda com a mudança de fase e, vencida, volta à lista com "prome
   assert.deepEqual(aviso.dados.assumiu, { total: 2, andaram: 1, comAtraso: 0, noPrazo: 0, venceram: 1, repassados: 0 });
 });
 const A_dia = (d) => (d instanceof Date ? new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10) : String(d).slice(0, 10));
+
+// ---------- página do gestor e ciência ----------
+const TER = new Date('2027-01-12T13:00:00Z');   // terça 10h
+async function enviarSegunda(cards) {
+  await leitura('2027-01-11T09:00:00Z');
+  const s = suriFalso();
+  await G.executar({ services: { Pg } }, SEG, { enviar: s.enviar });
+  return Object.fromEntries((await avisos()).map(a => [a.gestor_id, a]));
+}
+
+test('página: card que mudou de fase depois do envio aparece resolvido; abertura é contada', op, async () => {
+  await cenario();
+  const andou = await card({ expirado: true, vencimento: '2027-01-02T12:00:00Z' });
+  const parado = await card({ atrasado: true });
+  const { g1 } = await enviarSegunda();
+  await sql(`UPDATE tab_painel_card_ciclo SET fase_id = 'f2', fase = 'Envio' WHERE card_id = $1`, [andou.card_id]);
+  const p = await G.carregarPagina(Pg, g1.token, TER);
+  assert.equal(p.estado, 'ATUAL');
+  assert.deepEqual(p.cards.map(c => [c.cardId, c.estado]), [[andou.card_id, 'RESOLVIDO'], [parado.card_id, 'PENDENTE']]);
+  assert.equal(p.aviso.gestor, 'Ana');
+  assert.equal(p.aviso.dados.total.abertos, 2);
+  assert.ok(!('whatsapp' in p.aviso) && !('token' in p.aviso));
+  assert.ok(p.setoresRepasse.includes('FIN') && !p.setoresRepasse.includes('EXP'));
+  await G.carregarPagina(Pg, g1.token, TER);
+  const [a] = await sql(`SELECT aberturas, aberto_em FROM tab_painel_aviso WHERE id = $1`, [g1.id]);
+  assert.equal(a.aberturas, 2);
+  assert.equal((await G.carregarPagina(Pg, 'nao-existe-token-xxxxxxxx', TER)).estado, 'INVALIDO');
+});
+
+test('ciência: recusada sem ação; aceita grava as promessas; depois não muda mais', op, async () => {
+  await cenario();
+  const c1 = await card({ expirado: true }), c2 = await card({ atrasado: true });
+  const { g1 } = await enviarSegunda();
+  const r0 = await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'COBRAR', prazo: '2027-01-19' }], TER);
+  assert.equal(r0.status, 400);
+  const ok = await G.registrarCiencia(Pg, g1.token, [
+    { cardId: c1.card_id, acao: 'COBRAR', prazo: '2027-01-19', obs: 'cobrar a transportadora' },
+    { cardId: c2.card_id, acao: 'REPASSAR', setorDestino: 'FIN' }], TER);
+  assert.deepEqual([ok.status, ok.tipo], [200, 'COMPLETA']);
+  const ps = await sql(`SELECT card_id, acao, status, setor_destino, gestor_id FROM tab_painel_aviso_promessa ORDER BY id`);
+  assert.deepEqual(ps.map(p => [p.acao, p.status, p.setor_destino]), [['COBRAR', 'ABERTA', null], ['REPASSAR', 'REPASSADA', 'FIN']]);
+  const de_novo = await G.registrarCiencia(Pg, g1.token, [], TER);
+  assert.equal(de_novo.status, 409);
+  const pagina = await G.carregarPagina(Pg, g1.token, TER);
+  assert.equal(pagina.aviso.ciencia.tipo, 'COMPLETA');
+  assert.equal(pagina.cards[0].promessa.acao, 'COBRAR');
+});
+
+test('dois gestores do mesmo setor: o primeiro assume, o segundo fica "sem cards próprios"', op, async () => {
+  await cenario();
+  const c1 = await card({ expirado: true });
+  const { g1, g2 } = await enviarSegunda();
+  await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'REDISTRIBUIR', prazo: '2027-01-15' }], TER);
+  const p2 = await G.carregarPagina(Pg, g2.token, TER);
+  assert.deepEqual(p2.cards.map(c => [c.estado, c.assumidoPor]), [['ASSUMIDO', 'ANA LIMA']]);
+  const r2 = await G.registrarCiencia(Pg, g2.token, [{ cardId: c1.card_id, acao: 'COBRAR', prazo: '2027-01-15' }], TER);
+  assert.deepEqual([r2.status, r2.tipo], [200, 'SEM_CARDS_PROPRIOS']);
+  assert.equal((await sql(`SELECT 1 FROM tab_painel_aviso_promessa`)).length, 1);
+});
+
+test('aviso seguinte do mesmo gestor deixa o anterior substituído; o repasse chega ao setor de destino', op, async () => {
+  await cenario();
+  const c1 = await card({ atrasado: true });
+  const { g1 } = await enviarSegunda();
+  await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'REPASSAR', setorDestino: 'FIN' }], TER);
+  await leitura('2027-01-18T09:00:00Z');
+  await G.executar({ services: { Pg } }, new Date('2027-01-18T11:05:00Z'), { enviar: suriFalso().enviar });
+  const velho = await G.carregarPagina(Pg, g1.token, new Date('2027-01-18T12:00:00Z'));
+  assert.equal(velho.estado, 'SUBSTITUIDO');
+  assert.equal(velho.aviso, undefined);
+  const [g3] = await sql(`SELECT c.card_id, c.repassado_por FROM tab_painel_aviso_card c JOIN tab_painel_aviso a ON a.id = c.aviso_id
+    WHERE a.gestor_id = 'g3' AND a.ciclo = '2027-01-18'`);
+  assert.deepEqual([g3.card_id, g3.repassado_por], [c1.card_id, 'ANA LIMA']);
+  const [p] = await sql(`SELECT status FROM tab_painel_aviso_promessa WHERE acao = 'REPASSAR'`);
+  assert.equal(p.status, 'ATENDIDA');
+  const g1novo = (await sql(`SELECT c.card_id FROM tab_painel_aviso_card c JOIN tab_painel_aviso a ON a.id = c.aviso_id
+    WHERE a.gestor_id = 'g1' AND a.ciclo = '2027-01-18'`));
+  assert.equal(g1novo.length, 0);   // repassado: sai da lista de quem repassou
+});
+
+test('enviar teste: vai para o número informado, não ocupa o aviso real e a ciência dele não conta', op, async () => {
+  await cenario();
+  const c1 = await card({ expirado: true });
+  await leitura('2027-01-08T21:00:00Z');
+  const s = suriFalso();
+  const t = await G.enviarTeste(Pg, { gestorId: 'g1', telefone: '(17) 99999-0009', tipo: 'SEMANAL', enviar: s.enviar, agora: TER });
+  assert.equal(t.ok, true);
+  assert.match(t.link, /\/aviso\//);
+  assert.deepEqual([s.chamadas[0].phone, s.chamadas[0].templateId], ['5517999990009', TPL.semanal]);
+  const tok = t.link.split('/').pop();
+  await G.registrarCiencia(Pg, tok, [{ cardId: c1.card_id, acao: 'COBRAR', prazo: '2027-01-19' }], TER);
+  const { g1 } = await enviarSegunda();
+  const lista = await sql(`SELECT card_id FROM tab_painel_aviso_card WHERE aviso_id = $1`, [g1.id]);
+  assert.deepEqual(lista.map(c => c.card_id), [c1.card_id]);
+  assert.equal((await G.enviarTeste(Pg, { gestorId: 'g1', telefone: '123', enviar: s.enviar, agora: TER })).ok, false);
+});
+
+test('reenviar: pega o WhatsApp atualizado do gestor e manda de novo só o que deu erro', op, async () => {
+  await cenario();
+  const s = suriFalso(new Set(['5517999990001']));
+  await leitura('2027-01-11T09:00:00Z');
+  await G.executar({ services: { Pg } }, SEG, { enviar: s.enviar });
+  const { g1, g2, g3 } = Object.fromEntries((await avisos()).map(a => [a.gestor_id, a]));
+  await sql(`UPDATE tab_painel_gestor SET whatsapp = '5517999990011' WHERE record_id = 'g1'`);
+  await sql(`UPDATE tab_painel_gestor SET whatsapp = '5517999990033' WHERE record_id = 'g3'`);
+  const ok = suriFalso();
+  for (const a of [g1, g2, g3]) await G.reenviar(Pg, { avisoId: a.id, enviar: ok.enviar });
+  assert.deepEqual(ok.chamadas.map(c => c.phone).sort(), ['5517999990011', '5517999990033']);   // g2 já tinha ido
+  assert.deepEqual((await avisos()).map(a => a.status), ['ENVIADO', 'ENVIADO', 'ENVIADO']);
+});
