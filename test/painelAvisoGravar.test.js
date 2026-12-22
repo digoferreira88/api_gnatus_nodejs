@@ -275,14 +275,15 @@ test('aviso seguinte do mesmo gestor deixa o anterior substituído; o repasse ch
   const c1 = await card({ atrasado: true });
   const { g1 } = await enviarSegunda();
   await G.registrarCiencia(Pg, g1.token, [{ cardId: c1.card_id, acao: 'REPASSAR', setorDestino: 'FIN' }], TER);
+  await sql(`UPDATE tab_painel_card_ciclo SET atrasado = FALSE WHERE card_id = $1`, [c1.card_id]);   // voltou ao prazo
   await leitura('2027-01-18T09:00:00Z');
   await G.executar({ services: { Pg } }, new Date('2027-01-18T11:05:00Z'), { enviar: suriFalso().enviar });
   const velho = await G.carregarPagina(Pg, g1.token, new Date('2027-01-18T12:00:00Z'));
   assert.equal(velho.estado, 'SUBSTITUIDO');
   assert.equal(velho.aviso, undefined);
-  const [g3] = await sql(`SELECT c.card_id, c.repassado_por FROM tab_painel_aviso_card c JOIN tab_painel_aviso a ON a.id = c.aviso_id
+  const [g3] = await sql(`SELECT c.card_id, c.repassado_por, c.situacao FROM tab_painel_aviso_card c JOIN tab_painel_aviso a ON a.id = c.aviso_id
     WHERE a.gestor_id = 'g3' AND a.ciclo = '2027-01-18'`);
-  assert.deepEqual([g3.card_id, g3.repassado_por], [c1.card_id, 'ANA LIMA']);
+  assert.deepEqual([g3.card_id, g3.repassado_por, g3.situacao], [c1.card_id, 'ANA LIMA', 'NO_PRAZO']);
   const [p] = await sql(`SELECT status FROM tab_painel_aviso_promessa WHERE acao = 'REPASSAR'`);
   assert.equal(p.status, 'ATENDIDA');
   const g1novo = (await sql(`SELECT c.card_id FROM tab_painel_aviso_card c JOIN tab_painel_aviso a ON a.id = c.aviso_id

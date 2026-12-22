@@ -177,7 +177,7 @@ async function inserirAviso(Pg, { ciclo, tipo, mesRef, gestor, whatsapp, setores
     if (!rows.length) return null;
     const id = rows[0].id;
     const cards = dados.cards.map((c, i) => ({
-      aviso_id: id, card_id: c.cardId, pipe_id: c.pipeId, titulo: c.titulo, setor: c.setor, situacao: c.situacao === 'EXPIRADO' ? 'EXPIRADO' : 'ATRASADO',
+      aviso_id: id, card_id: c.cardId, pipe_id: c.pipeId, titulo: c.titulo, setor: c.setor, situacao: c.situacao,
       dias: c.dias, fase_id: c.faseId, responsaveis: c.responsaveis, repasse_de: c.repasseDe, repassado_por: c.repassadoPor,
       prometido_para: c.prometidoPara, ordem: i + 1
     }));

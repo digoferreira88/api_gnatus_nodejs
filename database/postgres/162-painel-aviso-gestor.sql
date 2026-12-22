@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS tab_painel_aviso_card (
   pipe_id        VARCHAR(20) NOT NULL,
   titulo         TEXT,
   setor          VARCHAR(160),
-  situacao       VARCHAR(10) NOT NULL,                  -- EXPIRADO | ATRASADO
+  situacao       VARCHAR(10) NOT NULL,                  -- EXPIRADO | ATRASADO | NO_PRAZO (repassado no prazo)
   dias           INTEGER,                               -- desde o vencimento / na fase
   fase_id        VARCHAR(20),                           -- para saber se andou até a ciência
   responsaveis   TEXT[]      NOT NULL DEFAULT '{}',
