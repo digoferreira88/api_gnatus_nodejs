@@ -127,7 +127,7 @@ test('painel: uma linha por gestor, pendente primeiro, números do período', op
   const r = await D.carregarDiretoria(Pg, PER);
   assert.deepEqual(r.periodo, { de: '2027-01-01', ate: '2027-01-14' });
   assert.deepEqual(r.semanas, ['2027-01-04', '2027-01-11']);
-  assert.deepEqual(r.gestores.map(l => [l.gestorId, l.ultimoEstado]), [['g1', 'PENDENTE'], ['g3', 'PENDENTE'], ['g2', 'CIENTE']]);
+  assert.deepEqual(r.gestores.map(l => [l.gestorId, l.ultimoEstado]), [['g1', 'PENDENTE'], ['g3', 'AGUARDANDO'], ['g2', 'CIENTE']]);
   const [ana, , bia] = r.gestores;
   assert.deepEqual([ana.avisos.length, ana.enviados, ana.abriram, ana.ciencias, ana.horasAteCiencia], [2, 2, 1, 1, 4]);
   assert.deepEqual([ana.assumidos, ana.andaramNoPrazo, ana.venceram], [2, 1, 1]);   // a cancelada fica fora; o teste também
@@ -155,7 +155,7 @@ test('painel: o modo teste mostra só os avisos de teste', op, async () => {
 test('painel: período sem aviso volta vazio, com o quadro sem gestor', op, async () => {
   const r = await D.carregarDiretoria(Pg, { de: '2026-12-01', ate: '2026-12-31', agora: AGORA });
   assert.deepEqual([r.semanas, r.gestores], [[], []]);
-  assert.deepEqual(r.semGestor.contagem, { semResponsavel: 1, responsavelSemSetor: 0, setorSemGestor: 1 });
+  assert.deepEqual(r.semGestor.contagem, { semResponsavel: 1, responsavelSemSetor: 0, setorSemGestor: 1, repasseSemGestor: 0 });
   assert.deepEqual(r.semGestor.cards.map(c => c.cardId), ['103', '104']);
   assert.equal(r.semGestor.cards[0].pipe, 'Trocas');
 });
@@ -182,4 +182,26 @@ test('aviso como o gestor viu: não conta abertura e traz o que foi registrado',
   assert.equal(teste.cards[0].promessa.status, 'ANDOU');
   assert.equal(await D.avisoDaDiretoria(Pg, 999, AGORA), null);
   assert.equal(await D.avisoDaDiretoria(Pg, 'abc', AGORA), null);
+});
+
+test('aviso como o gestor viu: o dia em que o card andou é o de Brasília', op, async () => {
+  await sql(`UPDATE tab_painel_aviso_promessa SET resolvida_em = '2027-01-08T01:30:00Z' WHERE aviso_id = 1 AND card_id = '90'`);   // 07/01 22h30
+  const r = await D.avisoDaDiretoria(Pg, 1, AGORA);
+  assert.equal(r.cards[0].promessa.resolvidaDia, '2027-01-07');
+});
+
+test('painel: card repassado a setor sem gestor aparece no quadro sem gestor', op, async () => {
+  await sql(`INSERT INTO tab_painel_card_ciclo (card_id, pipe_id, titulo, fase_id, responsaveis, criado_em, situacao, atrasado, visto_em)
+    VALUES ('105', '10', 'Card 105', 'f1', '{Pedro}', '2027-01-05T12:00:00Z', 'ABERTO', TRUE, NOW())`);
+  await sql(`INSERT INTO tab_painel_aviso_promessa (aviso_id, ciclo, card_id, pipe_id, gestor_id, gestor_nome, setor, acao, setor_destino, status)
+    VALUES (3, '2027-01-11', '105', '10', 'g2', 'BIA REIS', 'FIN', 'REPASSAR', 'SAC', 'REPASSADA')`);
+  try {
+    const r = await D.carregarDiretoria(Pg, PER);
+    const c = r.semGestor.cards.find(x => x.cardId === '105');
+    assert.deepEqual([c && c.motivo, c && c.repassadoPor, c && c.setores], ['REPASSE_SEM_GESTOR', 'BIA REIS', ['SAC']]);
+    assert.equal(r.semGestor.contagem.repasseSemGestor, 1);
+  } finally {
+    await sql(`DELETE FROM tab_painel_aviso_promessa WHERE card_id = '105'`);
+    await sql(`DELETE FROM tab_painel_card_ciclo WHERE card_id = '105'`);
+  }
 });

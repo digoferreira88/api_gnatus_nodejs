@@ -29,6 +29,23 @@ test('estado: sem ciência fica "aguardando" até o lembrete e "pendente" depois
   assert.equal(D.estadoDoAviso(aviso({ ciclo: new Date(2027, 0, 11) }), agora('2027-01-14T12:00:00Z')), 'PENDENTE');   // DATE do banco
 });
 
+test('estado: aviso reenviado tarde fica "aguardando" por 48 h, mesmo passado o dia do lembrete', () => {
+  const tarde = aviso({ enviado_em: '2027-01-14T13:00:00Z' });                                    // reenviado na quinta
+  assert.equal(D.estadoDoAviso(tarde, agora('2027-01-14T13:30:00Z')), 'AGUARDANDO');
+  assert.equal(D.estadoDoAviso(tarde, agora('2027-01-16T12:00:00Z')), 'AGUARDANDO');
+  assert.equal(D.estadoDoAviso(tarde, agora('2027-01-16T13:30:00Z')), 'PENDENTE');
+  assert.equal(D.estadoDoAviso({ ...tarde, lembrete_status: 'ENVIADO' }, agora('2027-01-14T13:30:00Z')), 'PENDENTE');
+});
+
+test('estado: erro do nosso lado mas o gestor abriu e deu ciência conta como recebido', () => {
+  const ctx = agora('2027-01-14T12:00:00Z');
+  assert.equal(D.estadoDoAviso(aviso({ status: 'ERRO', enviado_em: null, aberto_em: '2027-01-11T12:00:00Z', ciencia_em: '2027-01-11T12:30:00Z' }), ctx), 'CIENTE');
+  assert.equal(D.estadoDoAviso(aviso({ status: 'ERRO', enviado_em: null, aberto_em: '2027-01-11T12:00:00Z' }), ctx), 'PENDENTE');
+  const [l] = D.linhasDosGestores({ avisos: [aviso({ status: 'ERRO', enviado_em: null, aberto_em: '2027-01-11T12:00:00Z', ciencia_em: '2027-01-11T12:30:00Z' })],
+    promessas: [], semanas: ['2027-01-11'], historico: new Map(), ...ctx });
+  assert.deepEqual([l.enviados, l.abriram, l.ciencias, l.ultimoEstado], [1, 1, 1, 'CIENTE']);
+});
+
 // ---------- o que o gestor assumiu ----------
 test('contas do aviso: cancelada fica fora e as colunas somam os assumidos', () => {
   const p = (status) => ({ status });
@@ -130,7 +147,7 @@ test('sem gestor para cobrar: os três motivos, agrupados por pessoa e por setor
     ],
     setorPorUsuario, setoresComGestor: ['EXP', 'FIN'], inicio: new Date('2026-12-01T03:00:00Z'), pipes: new Map([['10', 'Trocas']])
   });
-  assert.deepEqual(r.contagem, { semResponsavel: 1, responsavelSemSetor: 1, setorSemGestor: 2 });
+  assert.deepEqual(r.contagem, { semResponsavel: 1, responsavelSemSetor: 1, setorSemGestor: 2, repasseSemGestor: 0 });
   assert.deepEqual(r.cards.map(x => [x.cardId, x.motivo, x.situacao]), [
     ['1', 'SEM_RESPONSAVEL', 'EXPIRADO'], ['2', 'RESPONSAVEL_SEM_SETOR', 'ATRASADO'], ['3', 'SETOR_SEM_GESTOR', 'NO_PRAZO'], ['5', 'SETOR_SEM_GESTOR', 'NO_PRAZO']
   ]);
@@ -139,4 +156,22 @@ test('sem gestor para cobrar: os três motivos, agrupados por pessoa e por setor
   assert.equal(r.cards[0].pipe, 'Trocas');
   assert.equal(r.cards[0].link, 'https://app.pipefy.com/open-cards/1');
   assert.deepEqual(r.cards[3].setores, ['SAC']);
+});
+
+test('sem gestor para cobrar: card repassado a setor que ficou sem gestor vai para o quadro', () => {
+  const setorPorUsuario = new Map([['João', 'EXP'], ['Pedro', 'FIN']]);
+  const c = (id, resp) => ({ card_id: id, pipe_id: '10', titulo: `Card ${id}`, responsaveis: resp, situacao: 'ABERTO', sumiu_em: null,
+    criado_em: '2027-01-05T12:00:00Z', atrasado: true, expirado: false });
+  const r = D.semGestor({
+    ciclos: [c('1', ['João']), c('2', ['João']), c('3', ['João'])],
+    repasses: [
+      { card_id: '1', setor_destino: 'FIN', gestor_nome: 'ANA LIMA' },     // FIN perdeu o gestor
+      { card_id: '2', setor_destino: 'EXP', gestor_nome: 'BIA REIS' },     // EXP tem gestor: segue o fluxo normal
+      { card_id: '9', setor_destino: 'FIN', gestor_nome: 'ANA LIMA' }      // card que não está mais aberto
+    ],
+    setorPorUsuario, setoresComGestor: ['EXP'], inicio: new Date('2026-12-01T03:00:00Z')
+  });
+  assert.deepEqual(r.cards.map(x => [x.cardId, x.motivo, x.setores, x.repassadoPor]), [['1', 'REPASSE_SEM_GESTOR', ['FIN'], 'ANA LIMA']]);
+  assert.equal(r.contagem.repasseSemGestor, 1);
+  assert.deepEqual(r.setoresSemGestor, [{ setor: 'FIN', cards: 1 }]);
 });

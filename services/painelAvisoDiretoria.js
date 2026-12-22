@@ -15,13 +15,18 @@ const umaCasa = (n) => Math.round(n * 10) / 10;
 const porId = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
 
 // ---------- regras ----------
-// "Enviado" = aceito pela Suri. Sem ciência, o aviso só fica "pendente" para a
-// diretoria depois do lembrete (ou do dia dele); antes disso está "aguardando".
+// "Enviado" = aceito pela Suri; aberto ou com ciência também conta como recebido
+// (a Suri pode aceitar e nos responder erro). Sem ciência, o aviso só fica
+// "pendente" para a diretoria depois do lembrete, ou passado o dia dele e 48 h do
+// envio (aviso reenviado tarde não vira pendente na hora); antes disso, "aguardando".
+const recebido = (a) => a.status === 'ENVIADO' || !!a.aberto_em || !!a.ciencia_em;
 function estadoDoAviso(a, { agora = new Date(), feriados = [] } = {}) {
-  if (a.status === 'ERRO' || a.status === 'SEM_WHATSAPP') return 'NAO_SAIU';
-  if (a.status === 'PENDENTE' || a.status === 'ENVIANDO') return 'NA_FILA';
   if (a.ciencia_em) return 'CIENTE';
-  if (a.lembrete_status === 'ENVIADO' || A.diaEm(agora) > A.diaDoLembrete(A.diaDe(a.ciclo), feriados)) return 'PENDENTE';
+  if (!recebido(a)) return a.status === 'PENDENTE' || a.status === 'ENVIANDO' ? 'NA_FILA' : 'NAO_SAIU';
+  if (a.lembrete_status === 'ENVIADO') return 'PENDENTE';
+  const desde = a.enviado_em || a.aberto_em;
+  const passou48h = !!desde && ms(agora) - ms(desde) >= 48 * 3600 * 1000;
+  if (passou48h && A.diaEm(agora) > A.diaDoLembrete(A.diaDe(a.ciclo), feriados)) return 'PENDENTE';
   return 'AGUARDANDO';
 }
 
@@ -55,7 +60,7 @@ function linhasDosGestores({ avisos = [], avisosSemanas = avisos, promessas = []
   const linhaDoAviso = (a) => {
     const horas = a.ciencia_em && a.enviado_em ? umaCasa(Math.max(0, ms(a.ciencia_em) - ms(a.enviado_em)) / 3600000) : null;
     return {
-      id: Number(a.id), ciclo: A.diaDe(a.ciclo), tipo: a.tipo, estado: estadoDoAviso(a, ctx), enviado: a.status === 'ENVIADO',
+      id: Number(a.id), ciclo: A.diaDe(a.ciclo), tipo: a.tipo, estado: estadoDoAviso(a, ctx), enviado: recebido(a),
       enviadoEm: iso(a.enviado_em), abertoEm: iso(a.aberto_em), aberturas: Number(a.aberturas || 0),
       cienciaEm: iso(a.ciencia_em), cienciaTipo: a.ciencia_tipo || null, horasAteCiencia: horas,
       ...contasDoAviso(promDe.get(Number(a.id)) || [])
@@ -97,21 +102,30 @@ function linhasDosGestores({ avisos = [], avisosSemanas = avisos, promessas = []
 
 // Cards abertos na conta que ninguém pode cobrar: sem responsável, responsável
 // sem setor no painel, ou setor sem gestor ativo. Basta um setor com gestor para
-// o card ter quem cobre.
-function semGestor({ ciclos = [], setorPorUsuario = new Map(), setoresComGestor = [], inicio, pipes = new Map() }) {
+// o card ter quem cobre. Também o card repassado ("depende de outra área") a um
+// setor que ficou sem gestor: some da lista de quem repassou e não chega a ninguém.
+function semGestor({ ciclos = [], repasses = [], setorPorUsuario = new Map(), setoresComGestor = [], inicio, pipes = new Map() }) {
   const comGestor = new Set(setoresComGestor.map(trim));
   const cards = [];
+  const item = (c, responsaveis, setores, motivo, extra = {}) => ({
+    cardId: trim(c.card_id), titulo: trim(c.titulo), pipe: pipes.get(trim(c.pipe_id)) || trim(c.pipe_id),
+    situacao: c.expirado ? 'EXPIRADO' : c.atrasado ? 'ATRASADO' : 'NO_PRAZO', responsaveis, setores, motivo,
+    link: `https://app.pipefy.com/open-cards/${trim(c.card_id)}`, repassadoPor: null, ...extra
+  });
+  const naConta = new Map();
   for (const c of ciclos) {
     if (!A.aberto(c) || (inicio && ms(c.criado_em) < ms(inicio))) continue;
+    naConta.set(trim(c.card_id), c);
     const responsaveis = (c.responsaveis || []).map(trim).filter(Boolean);
     const setores = A.setoresDoCard({ responsaveis }, setorPorUsuario).sort();
     if (setores.some(s => comGestor.has(s))) continue;
-    cards.push({
-      cardId: trim(c.card_id), titulo: trim(c.titulo), pipe: pipes.get(trim(c.pipe_id)) || trim(c.pipe_id),
-      situacao: c.expirado ? 'EXPIRADO' : c.atrasado ? 'ATRASADO' : 'NO_PRAZO', responsaveis, setores,
-      motivo: !responsaveis.length ? 'SEM_RESPONSAVEL' : !setores.length ? 'RESPONSAVEL_SEM_SETOR' : 'SETOR_SEM_GESTOR',
-      link: `https://app.pipefy.com/open-cards/${trim(c.card_id)}`
-    });
+    cards.push(item(c, responsaveis, setores, !responsaveis.length ? 'SEM_RESPONSAVEL' : !setores.length ? 'RESPONSAVEL_SEM_SETOR' : 'SETOR_SEM_GESTOR'));
+  }
+  for (const r of repasses) {
+    const c = naConta.get(trim(r.card_id));
+    const destino = trim(r.setor_destino);
+    if (!c || comGestor.has(destino) || cards.some(x => x.cardId === trim(r.card_id))) continue;
+    cards.push(item(c, (c.responsaveis || []).map(trim).filter(Boolean), [destino], 'REPASSE_SEM_GESTOR', { repassadoPor: trim(r.gestor_nome) }));
   }
   const rank = { EXPIRADO: 0, ATRASADO: 1, NO_PRAZO: 2 };
   cards.sort((a, b) => rank[a.situacao] - rank[b.situacao] || porId(a.cardId, b.cardId));
@@ -123,7 +137,10 @@ function semGestor({ ciclos = [], setorPorUsuario = new Map(), setoresComGestor 
   };
   const motivo = (m) => cards.filter(c => c.motivo === m).length;
   return {
-    contagem: { semResponsavel: motivo('SEM_RESPONSAVEL'), responsavelSemSetor: motivo('RESPONSAVEL_SEM_SETOR'), setorSemGestor: motivo('SETOR_SEM_GESTOR') },
+    contagem: {
+      semResponsavel: motivo('SEM_RESPONSAVEL'), responsavelSemSetor: motivo('RESPONSAVEL_SEM_SETOR'),
+      setorSemGestor: motivo('SETOR_SEM_GESTOR'), repasseSemGestor: motivo('REPASSE_SEM_GESTOR')
+    },
     pessoasSemSetor: contar(cards.flatMap(c => c.responsaveis.filter(n => !setorPorUsuario.get(n)))).map(([nome, n]) => ({ nome, cards: n })),
     setoresSemGestor: contar(cards.flatMap(c => c.setores)).map(([setor, n]) => ({ setor, cards: n })),
     cards
@@ -162,7 +179,7 @@ async function carregarDiretoria(Pg, { de, ate, teste = false, agora = new Date(
   const desde = semanas.length && semanas[0] < per.de ? semanas[0] : per.de;
   const limite48h = new Date(new Date(agora).getTime() - 48 * 3600 * 1000);
 
-  const [avisos, promessas, historico, ciclos, usuarios, comGestor, pipes, leitura] = await Promise.all([
+  const [avisos, promessas, historico, ciclos, usuarios, comGestor, pipes, leitura, repasses] = await Promise.all([
     Pg.connectAndQuery(`SELECT ${COLUNAS} FROM tab_painel_aviso WHERE teste = @teste AND ciclo BETWEEN @desde::date AND @ate::date`,
       { teste, desde, ate: per.ate }),
     Pg.connectAndQuery(`
@@ -179,7 +196,8 @@ async function carregarDiretoria(Pg, { de, ate, teste = false, agora = new Date(
     Pg.connectAndQuery(`SELECT u.usuario_nome, s.nome AS setor FROM tab_painel_usuario_setor u JOIN tab_painel_setor s ON s.id = u.setor_id`, {}),
     Pg.connectAndQuery(Gravar.SETORES_COM_GESTOR, {}),
     Pg.connectAndQuery(`SELECT pipe_id, nome FROM tab_painel_pipefy_pipe`, {}),
-    Gravar.ultimaLeitura(Pg)
+    Gravar.ultimaLeitura(Pg),
+    Pg.connectAndQuery(`SELECT card_id, setor_destino, gestor_nome FROM tab_painel_aviso_promessa WHERE NOT teste AND status = 'REPASSADA'`, {})
   ]);
   const nasSemanas = new Set(semanas);
   return {
@@ -191,7 +209,7 @@ async function carregarDiretoria(Pg, { de, ate, teste = false, agora = new Date(
       historico: new Map(historico.map(h => [trim(h.gestor_id), { enviadosHa48h: Number(h.enviados), abertos: Number(h.abertos) }]))
     }),
     semGestor: semGestor({
-      ciclos, inicio, setoresComGestor: comGestor.map(s => trim(s.nome)),
+      ciclos, repasses, inicio, setoresComGestor: comGestor.map(s => trim(s.nome)),
       setorPorUsuario: new Map(usuarios.map(u => [trim(u.usuario_nome), trim(u.setor)])),
       pipes: new Map(pipes.map(p => [trim(p.pipe_id), trim(p.nome)]))
     })
@@ -237,7 +255,8 @@ async function avisoDaDiretoria(Pg, id, agora = new Date()) {
         assumidoPor: !minha && outra ? trim(outra.gestor_nome) : null,
         promessa: p ? {
           acao: p.acao, prazo: p.prazo ? A.diaDe(p.prazo) : null, setorDestino: p.setor_destino || null, obs: p.obs || null,
-          status: p.status, resolvidaEm: iso(p.resolvida_em), gestor: trim(p.gestor_nome), propria: !!minha
+          status: p.status, resolvidaEm: iso(p.resolvida_em), resolvidaDia: p.resolvida_em ? A.diaEm(p.resolvida_em) : null,
+          gestor: trim(p.gestor_nome), propria: !!minha
         } : null
       };
     })
