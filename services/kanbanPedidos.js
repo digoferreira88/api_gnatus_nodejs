@@ -635,11 +635,10 @@ async function pedidosDoPeriodo(app, cfg, iniIso, fimIso) {
   const agora = agoraBrasilia();
 
   const montados = montarPedidos(dados, { cfg, equipes, entregas, agora }).filter(p => !soParaLigar.has(p.num));
-  const noPainel = new Set(montados.map(p => p.num));
+  // Remessa acompanha a venda: se a BU da venda não entra no painel, a remessa também não.
+  const vendasFora = new Set(montados.filter(p => buForaDoPainel(p.bu)).map(p => p.num));
   const pedidos = montados.filter(p =>
-    !buForaDoPainel(p.bu) &&
-    // Remessa ligada a uma venda que está no painel aparece dentro do card da venda.
-    !(p.vendaOrigem && noPainel.has(p.vendaOrigem.num)));
+    !buForaDoPainel(p.bu) && !(p.vendaOrigem && vendasFora.has(p.vendaOrigem.num)));
 
   const novo = { em: Date.now(), agora, pedidos };
   for (const [k, v] of cachePeriodo) if (Date.now() - v.em >= CACHE_MS) cachePeriodo.delete(k);
@@ -652,6 +651,13 @@ async function pedidosDoPeriodo(app, cfg, iniIso, fimIso) {
 const noEscopo = (p, escopo) => dentroDoEscopo({ uf: p.cliente.uf, buCod: p.buCod, vend: p.vendedor.cod }, escopo);
 const recortar = (pedidos, escopo) => pedidos.filter(p => noEscopo(p, escopo));
 
+// Remessa ligada a uma venda da lista aparece dentro do card da venda. Vem DEPOIS do
+// recorte: quem não vê a venda precisa ver a remessa como card próprio.
+const semRemessaRepetida = (pedidos) => {
+  const nums = new Set(pedidos.map(p => p.num));
+  return pedidos.filter(p => !(p.vendaOrigem && nums.has(p.vendaOrigem.num)));
+};
+
 async function montarKanban(app, filtros = {}, escopo = null) {
   const cfg = await carregarConfig(app);
   const iso = (ts) => fmtTs(ts).slice(0, 10);
@@ -663,7 +669,7 @@ async function montarKanban(app, filtros = {}, escopo = null) {
 
   const [base, sync] = await Promise.all([pedidosDoPeriodo(app, cfg, iniIso, fimIso), lerSync(app)]);
   // O recorte vem antes de tudo: opções de filtro, busca, totais e exportação.
-  let pedidos = recortar(base.pedidos, escopo);
+  let pedidos = semRemessaRepetida(recortar(base.pedidos, escopo));
 
   // Opções dos filtros saem do universo do período, antes de filtrar.
   const vendedores = [...new Map(pedidos.filter(p => p.vendedor.cod).map(p => [p.vendedor.cod, p.vendedor])).values()]

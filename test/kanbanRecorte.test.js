@@ -14,16 +14,17 @@ const roberto = { ufs: ['RJ', 'ES'], bus: ['REP'], vendedores: ['0101', '1322'] 
 const vazio = { ufs: [], bus: [], vendedores: [] };
 const EMISSAO = '20261201';
 
-const app = (blq = '') => ({ services: {
+const app = (blq = '', PEDIDOS_ = PEDIDOS) => ({ services: {
   Pg: { connectAndQuery: async (sql) => {
     if (/tab_kanban_pedido_sla/.test(sql)) return [{ etapa: 'comercial', nome: 'Liberação comercial', ordem: 1, sla_horas: 24 }];
     return [];
   } },
   Protheus: { connectAndQuery: async (sql, params) => {
     if (params.rdesde) return [];
-    const lista = PEDIDOS.filter(x => !params.num || x.num === params.num);
-    if (/I_N_S_D_T_ ins/.test(sql)) return lista.map(x => ({ ...x, emissao: EMISSAO, cli: x.num, loja: '01', vendNome: `VEND ${x.vend}`, buNome: `BU ${x.buCod}` }));
-    if (/FROM pedidos_estatus pe/.test(sql)) return lista.map(x => ({ num: x.num, item: '01', cod: 10, qtdVen: 1, qtdEnt: 0, valor: 100, blq, entreg: EMISSAO }));
+    const lista = PEDIDOS_.filter(x => !params.num || x.num === params.num);
+    if (/I_N_S_D_T_ ins/.test(sql)) return lista.map(x => ({ ...x, emissao: EMISSAO, cli: x.cli || x.num, loja: '01', vendNome: `VEND ${x.vend}`, buNome: `BU ${x.buCod}` }));
+    if (/FROM pedidos_estatus pe/.test(sql)) return lista.map(x => ({ num: x.num, item: '01', cod: x.nf ? 99 : 10, qtdVen: 1, qtdEnt: x.nf ? 1 : 0, valor: 100, blq, entreg: EMISSAO }));
+    if (/faturamento_expedicao fe/.test(sql)) return lista.filter(x => x.nf).map(x => ({ num: x.num, serie: '1', emissao: EMISSAO, hora: '10:00', ...x.nf }));
     return [];
   } }
 } });
@@ -81,4 +82,29 @@ test('detalhe: abre o que é dele; o alheio é igual a inexistente', async () =>
 test('detalhe de cancelado: só a visão completa fica sabendo', async () => {
   assert.equal((await K.detalharPedido(app('R'), '3')).cancelado, true);
   assert.equal(await K.detalharPedido(app('R'), '3', roberto), null);
+});
+
+// Entrega futura: a remessa fica dentro do card da venda, mas só para quem vê a venda.
+const entregaFutura = (buVenda) => [
+  { num: '000010', uf: 'RJ', buCod: buVenda, vend: '000066', cli: 'C1', cliNome: 'EF RJ', nf: { doc: '000500', ef: 1, rem: 0, fisica: 0 } },
+  { num: '000011', uf: 'RJ', buCod: 'REP', vend: '0101', cli: 'C1', cliNome: 'EF RJ', mennota: 'REMESSA DE ENTREGA REFERENTE A NF 000500', nf: { doc: '000501', ef: 0, rem: 1, fisica: 1 } }
+];
+test('remessa do gerente aparece quando a venda ligada está fora do escopo dele', async () => {
+  K.limparCache();
+  const a = app('', entregaFutura('COV'));
+  assert.deepEqual(nums(await K.montarKanban(a, PERIODO, roberto)), ['000011']);
+  assert.deepEqual(nums(await K.montarKanban(a, PERIODO)), ['000010']);
+});
+test('remessa segue dentro do card quando o gerente vê a venda', async () => {
+  K.limparCache();
+  assert.deepEqual(nums(await K.montarKanban(app('', entregaFutura('REP')), PERIODO, roberto)), ['000010']);
+});
+test('remessa de venda de BU fora do painel continua fora para todos', async () => {
+  K.limparCache();
+  const dados = entregaFutura('FGA').map(x => ({ ...x }));
+  const a = app('', dados);
+  const original = a.services.Protheus.connectAndQuery;
+  a.services.Protheus.connectAndQuery = async (sql, p) => (await original(sql, p)).map(r => (r.buCod === 'FGA' ? { ...r, buNome: 'FUTURO GARANTIDO ATACADO' } : r));
+  assert.deepEqual(nums(await K.montarKanban(a, PERIODO, roberto)), []);
+  assert.deepEqual(nums(await K.montarKanban(a, PERIODO)), []);
 });
