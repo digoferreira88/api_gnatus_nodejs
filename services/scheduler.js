@@ -343,6 +343,8 @@ const CRON_PIX_CONCILIAR = process.env.CRON_PIX_CONCILIAR || '*/2 * * * *';
 // Universidade · RH — espelho de cargos/colaboradores do Protheus + requisitos de treinamento.
 // A VPS roda em UTC: '30 9 * * *' = 06:30 de Brasília (antes do expediente). Desliga com UNI_SYNC_ATIVO=0.
 const CRON_UNI_SYNC = process.env.CRON_UNI_SYNC || '30 9 * * *';
+// Chamados de TI: envia os e-mails que falharam ou ficaram na fila (services/chamadoEmail.js).
+const CRON_CHAMADOS_EMAIL = process.env.CRON_CHAMADOS_EMAIL || '*/2 * * * *';
 const CRON_VALIDADOR_FISCAL = '30 9 * * *';  // 06:30 de Brasília (a VPS roda em UTC)
 
 // (Transmite REMOVIDO em 28/07/2026: o SEFAZ DF-e passou a ser a fonte da Visão 3
@@ -707,6 +709,16 @@ function start(app) {
   // Conciliação dos Pix recebidos: pergunta ao BB quais caíram e casa pelo
   // txid. É o caminho que dispensa webhook — nenhuma porta da internet precisa
   // alcançar a intranet.
+  if (jobs.chamadosEmail) jobs.chamadosEmail.cancel();
+  jobs.chamadosEmail = schedule.scheduleJob(CRON_CHAMADOS_EMAIL, async () => {
+    try {
+      const r = await require('./chamadoEmail').processar(app.services.Pg);
+      if (r.enviados || r.falhas) console.log('[scheduler] chamados-email:', JSON.stringify(r));
+    } catch (err) {
+      console.error('[scheduler] erro no chamados-email:', err.message);
+    }
+  });
+
   if (jobs.pixConciliar) jobs.pixConciliar.cancel();
   const BBPix = require('./bbPix');
   if (BBPix.configurado()) {
