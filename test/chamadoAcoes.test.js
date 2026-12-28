@@ -117,7 +117,7 @@ test('mudar prazo exige motivo e não altera o original; o primeiro prazo do pro
   await assert.rejects(agir(rui, id, 'atualizar', { prazo: '2027-02-31', motivo: 'x' }), st(400));
   await agir(rui, id, 'atualizar', { prazo: '2027-03-01', motivo: 'Peça' });
   assert.deepEqual([(await ler(id)).prazo, (await ler(id)).prazo_original], ['2027-03-01', antes.prazo_original]);
-  const pj = await novo({ tipo: 'PROJETO', respostas: { projeto_nome: 'P', categoria: 'BI', justificativa: 'j', objetivo: 'o', usuarios_chave: 'u' } });
+  const pj = await novo({ tipo: 'PROJETO', respostas: { categoria: 'BI' } });
   assert.equal((await ler(pj)).prazo, null);
   await agir(rui, pj, 'atualizar', { prazo: '2027-06-01' });
   assert.equal((await ler(pj)).prazo_original, '2027-06-01');

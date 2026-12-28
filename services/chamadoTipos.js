@@ -73,12 +73,9 @@ const TIPOS = {
     data('ultimo_dia', 'Último dia do colaborador'),
     texto('lider', 'Líder do setor')
   ], { checklist: true, prazoDoCampo: 'ultimo_dia' }),
+  // O resto do projeto é preenchido no TAP (services/tapModelo.js).
   PROJETO: tipo('Desenvolvimento de projeto', [
-    texto('projeto_nome', 'Nome do projeto'),
-    escolha('categoria', 'Categoria', { opcoes: ['Sistemas', 'Infraestrutura', 'Segurança', 'ERP', 'BI', 'Automação', 'Outros'] }),
-    longo('justificativa', 'Por que o projeto é necessário?'),
-    longo('objetivo', 'Qual é o objetivo do projeto?'),
-    texto('usuarios_chave', 'Usuários-chave do projeto')
+    escolha('categoria', 'Categoria', { opcoes: ['Sistemas', 'Infraestrutura', 'Segurança', 'ERP', 'BI', 'Automação', 'Outros'] })
   ], { dias: null }),
   TEMPLATE_WHATSAPP: tipo('Template para WhatsApp', [longo('texto_template', 'Texto do template')]),
   SUPORTE_PIPEFY: tipo('Suporte Pipefy', [

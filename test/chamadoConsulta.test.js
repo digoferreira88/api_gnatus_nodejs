@@ -63,8 +63,8 @@ test('contadores: os meus que esperam por mim; novos só para a TI', op, async (
   const a = await novo(); const b = await novo(); await novo(); await novo({ ator: bia });
   await A.responder(Pg, { ator: rui, id: a, texto: '?', aguardar: true });
   await A.executar(Pg, { ator: rui, id: b, acao: 'resolver', dados: { solucao: 'ok' } });
-  assert.deepEqual(await C.contadores(Pg, ana), { meus: 2, novos: 0 });
-  assert.deepEqual(await C.contadores(Pg, rui), { meus: 0, novos: 2 });
+  assert.deepEqual(await C.contadores(Pg, ana), { meus: 2, novos: 0, assinaturas: 0 });
+  assert.deepEqual(await C.contadores(Pg, rui), { meus: 0, novos: 2, assinaturas: 0 });
 });
 test('meus: só os do usuário, abertos (com Resolvido) e finalizados', op, async () => {
   const a = await novo(); const b = await novo(); await novo({ ator: bia });

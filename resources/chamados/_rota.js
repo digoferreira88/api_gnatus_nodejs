@@ -70,7 +70,9 @@ function rota(app, { verb = 'get', route, ti = false, comArquivos = false, handl
     try {
       const r = await handler(req, res, { Pg: app.services.Pg, ator: req.chamados });
       if (r !== undefined) res.json(r);
-    } catch (err) {
+    } catch (e) {
+      // Classe 22 do Postgres: dado que ele não aceita (caractere nulo, número fora da faixa).
+      const err = !e.status && /^22/.test(e.code || '') ? Object.assign(new Error('Dados inválidos.'), { status: 400 }) : e;
       if (comArquivos) await apagarArquivos(req);
       if (!err.status) console.error(`[chamados] ${verb} ${route}:`, err);
       if (!res.headersSent) res.status(err.status || 500).json({ message: err.status ? err.message : 'Erro interno. Tente de novo.' });

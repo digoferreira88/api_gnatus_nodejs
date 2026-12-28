@@ -93,6 +93,20 @@ test('rotas da TI: 403 para usuário comum; 1036 e 0 passam', op, async () => {
   assert.equal((await json('PUT', '/config', 1, { liberado: true, tipos: [] })).status, 403);
   assert.equal((await json('POST', '/detalhe/1/checklist', 1, { item: 'VPN', feito: true })).status, 403);
 });
+test('checklist e pedido de informação da TI vão para a auditoria', op, async () => {
+  const { registrar } = require('../services/auditoria');
+  const { id } = await (await form('/abrir', 1, { ...pedido(), tipo: 'ACESSO', respostas: { sistemas: ['VPN'] } })).json();
+  registrar.mock.resetCalls();
+  assert.equal((await json('POST', `/detalhe/${id}/checklist`, 3, { item: 'VPN', feito: false })).status, 200);
+  assert.equal((await form(`/detalhe/${id}/mensagem`, 3, { texto: 'Qual filial?', aguardar: true })).status, 200);
+  assert.equal((await form(`/detalhe/${id}/mensagem`, 1, { texto: 'Filial 01' })).status, 200);
+  assert.deepEqual(registrar.mock.calls.map(c => [c.arguments[1].acao, c.arguments[1].entidadeId]), [['CHECKLIST', String(id)], ['AGUARDAR', String(id)]]);
+});
+test('tipos dizem quando o prazo é a data informada', op, async () => {
+  const lista = await (await get('/tipos', 1)).json();
+  const campo = (codigo) => lista.find(t => t.codigo === codigo).prazoDoCampo;
+  assert.deepEqual([campo('DESLIGAMENTO'), campo('CHEGADA'), campo('ACESSO')], ['ultimo_dia', 'data_inicio', null]);
+});
 test('contexto e id malformado', op, async () => {
   const c = await (await get('/contexto', 1)).json();
   assert.deepEqual([c.atendeTI, c.liberado, c.setor], [false, true, 'FISCAL']);

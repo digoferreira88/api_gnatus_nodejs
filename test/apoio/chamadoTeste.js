@@ -1,7 +1,7 @@
 // Cenário comum dos testes de chamados de TI: usuários, setores e banco de teste.
 const PgTeste = require('./pgTeste');
 
-const MIGRATIONS = ['01-schema.sql', '164-chamados-ti.sql'];
+const MIGRATIONS = ['01-schema.sql', '164-chamados-ti.sql', '165-chamados-tap.sql'];
 
 // ana e bia abrem chamados; rui e lia atendem (1036); max é admin (0); ivo está inativo.
 const USUARIOS = [

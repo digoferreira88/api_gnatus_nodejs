@@ -4,6 +4,7 @@
 // interno, checklist e falha de e-mail só saem para a TI.
 const { TIPOS, dataValida } = require('./chamadoTipos');
 const { STATUS, ABERTOS, COMPRA, FINAIS, PRIORIDADES, podeMudar, hojeSP, estaAtrasado } = require('./chamadoRegras');
+const Tap = require('./tapConsulta');
 
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
 const naoAchou = () => erro(404, 'Chamado não encontrado.');
@@ -11,16 +12,18 @@ const LIMITE_FILA = 300;
 const SP = `AT TIME ZONE 'America/Sao_Paulo'`;
 
 const CAMPOS_LISTA = `c.id, c.titulo, c.tipo, t.nome AS "tipoNome", c.status, c.prioridade, c.setor, c.prazo::text AS prazo,
-  c.criado_em AS "criadoEm", c.atualizado_em AS "atualizadoEm", s.nome AS solicitante, c.responsavel_id AS "responsavelId", r.nome AS responsavel`;
+  c.criado_em AS "criadoEm", c.atualizado_em AS "atualizadoEm", s.nome AS solicitante,
+  (SELECT v.status FROM tab_ti_tap k JOIN tab_ti_tap_versao v ON v.tap_id = k.id WHERE k.chamado_id = c.id AND c.tipo = 'PROJETO' ORDER BY v.numero DESC LIMIT 1) AS "tapStatus", c.responsavel_id AS "responsavelId", r.nome AS responsavel`;
 const DE_LISTA = `FROM tab_ti_chamado c JOIN tab_ti_chamado_tipo t ON t.codigo = c.tipo
   JOIN tab_intranet_usr s ON s.id = c.solicitante_id LEFT JOIN tab_intranet_usr r ON r.id = c.responsavel_id`;
 const comAtraso = (rows, hoje) => rows.map(c => ({ ...c, atrasado: estaAtrasado(c, hoje) }));
 
 async function contadores(Pg, { id, atendeTI }) {
+  const assinaturas = await Tap.contarPendentes(Pg, id);
   const { rows } = await Pg.pool.query(`SELECT
     COUNT(*) FILTER (WHERE solicitante_id = $1 AND status IN ('AGUARDANDO_USUARIO','RESOLVIDO'))::int AS meus,
     COUNT(*) FILTER (WHERE status = 'NOVO')::int AS novos FROM tab_ti_chamado`, [id]);
-  return { meus: rows[0].meus, novos: atendeTI ? rows[0].novos : 0 };
+  return { meus: rows[0].meus, novos: atendeTI ? rows[0].novos : 0, assinaturas };
 }
 
 async function meus(Pg, userId, situacao) {
@@ -100,6 +103,7 @@ function acoesPossiveis(c, ator) {
     [!FINAIS.includes(c.status), 'responder'],
     [ti && !c.responsavelId && c.status === 'NOVO', 'assumir'],
     [ti && ABERTOS.includes(c.status), 'atualizar'],
+    [ti && ABERTOS.includes(c.status) && !c.solicitanteAtivo, 'trocar-solicitante'],
     [ti && podeMudar(c.status, 'RESOLVIDO', quem), 'resolver'],
     [dono && c.status === 'RESOLVIDO', 'confirmar'],
     [ti && c.status === 'RESOLVIDO', 'encerrar'],
@@ -111,6 +115,7 @@ function acoesPossiveis(c, ator) {
 
 async function detalhe(Pg, { ator, id }) {
   const c = (await Pg.pool.query(`SELECT ${CAMPOS_LISTA}, c.descricao, c.respostas, c.bloqueia, c.solicitante_id AS "solicitanteId",
+      (SELECT ativo FROM tab_intranet_usr WHERE id = c.solicitante_id) AS "solicitanteAtivo",
       c.sc_numero AS "scNumero", c.solucao, c.nota, c.nota_obs AS "notaObs", c.prazo_original::text AS "prazoOriginal",
       c.resolvido_em AS "resolvidoEm", c.encerrado_em AS "encerradoEm", ab.nome AS "abertoPor", c.aberto_por = c.solicitante_id AS "abertoPeloDono"
     ${DE_LISTA} JOIN tab_intranet_usr ab ON ab.id = c.aberto_por WHERE c.id = $1`, [id])).rows[0];
@@ -123,7 +128,7 @@ async function detalhe(Pg, { ator, id }) {
     WHERE chamado_id = $1 AND (NOT interno OR $2) ORDER BY id`, [id, ator.atendeTI])).rows;
   for (const e of eventos) e.anexos = anexos.filter(a => a.evento_id === e.id).map(({ evento_id: _e, ...a }) => a);
 
-  const r = { ...comAtraso([c], hojeSP())[0], respostas: lerRespostas(c.respostas), eventos, pode: acoesPossiveis(c, ator) };
+  const r = { ...comAtraso([c], hojeSP())[0], respostas: lerRespostas(c.respostas), eventos, pode: acoesPossiveis(c, ator), tap: await Tap.resumo(Pg, id) };
   if (ator.atendeTI) {
     r.checklist = (await Pg.pool.query(`SELECT k.item, k.feito, u.nome AS "feitoPor", k.feito_em AS "feitoEm" FROM tab_ti_chamado_check k
       LEFT JOIN tab_intranet_usr u ON u.id = k.feito_por WHERE k.chamado_id = $1 ORDER BY k.item`, [id])).rows;
@@ -189,7 +194,7 @@ async function lerConfig(Pg) {
 
 async function tipos(Pg, { atendeTI }) {
   return (await lerConfig(Pg)).tipos.filter(t => (t.ativo || atendeTI) && Object.hasOwn(TIPOS, t.codigo))
-    .map(t => ({ ...t, campos: TIPOS[t.codigo].campos }));
+    .map(t => ({ ...t, campos: TIPOS[t.codigo].campos, prazoDoCampo: TIPOS[t.codigo].prazoDoCampo || null }));
 }
 
 async function salvarConfig(Pg, { liberado, tipos: lista }) {
