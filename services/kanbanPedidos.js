@@ -42,6 +42,7 @@
 // p90 34). O pedido de remessa ligado some do painel para não contar em dobro.
 
 const Datafrete = require('./datafreteTms');
+const { dentroDoEscopo } = require('./kanbanEscopo');
 
 const trim = (v) => String(v == null ? '' : v).trim();
 const N = (v) => Number(v || 0);
@@ -549,6 +550,7 @@ function montarPedido(c, dados, ctx) {
     num: trim(c.num),
     cliente: { cod: trim(c.cli), loja: trim(c.loja), nome: trim(c.cliNome), uf: trim(c.uf) },
     vendedor: { cod: trim(c.vend), nome: trim(c.vendNome) },
+    buCod: trim(c.buCod),
     bu: buLabel,
     // BU sem de-para (ex.: GNATUS SERVICE) usa o próprio nome, para caber no filtro.
     equipe: equipes.porBu.get(buLabel) || equipes.porNome.get(normalizar(buLabel)) || buLabel || null,
@@ -645,7 +647,12 @@ async function pedidosDoPeriodo(app, cfg, iniIso, fimIso) {
   return novo;
 }
 
-async function montarKanban(app, filtros = {}) {
+// Só os pedidos do escopo do usuário (null = visão completa). Devolve outra lista: a
+// recebida é a do cache, compartilhada por todos os usuários.
+const noEscopo = (p, escopo) => dentroDoEscopo({ uf: p.cliente.uf, buCod: p.buCod, vend: p.vendedor.cod }, escopo);
+const recortar = (pedidos, escopo) => pedidos.filter(p => noEscopo(p, escopo));
+
+async function montarKanban(app, filtros = {}, escopo = null) {
   const cfg = await carregarConfig(app);
   const iso = (ts) => fmtTs(ts).slice(0, 10);
   const deIso = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
@@ -655,7 +662,8 @@ async function montarKanban(app, filtros = {}) {
     ? trim(filtros.ini) : iso(deIso(fimIso) - cfg.periodoPadraoDias * 24 * HORA);
 
   const [base, sync] = await Promise.all([pedidosDoPeriodo(app, cfg, iniIso, fimIso), lerSync(app)]);
-  let pedidos = base.pedidos;
+  // O recorte vem antes de tudo: opções de filtro, busca, totais e exportação.
+  let pedidos = recortar(base.pedidos, escopo);
 
   // Opções dos filtros saem do universo do período, antes de filtrar.
   const vendedores = [...new Map(pedidos.filter(p => p.vendedor.cod).map(p => [p.vendedor.cod, p.vendedor])).values()]
@@ -727,6 +735,7 @@ async function montarKanban(app, filtros = {}) {
     etapas,
     opcoes: { vendedores, equipes: equipesOpc },
     entregas: sync ? { ultimaOk: sync.ultima_ok, ultimaTentativa: sync.ultima_tentativa, ultimoErro: sync.ultimo_erro } : null,
+    escopo: escopo && { ...escopo, vazio: !escopo.bus.length || !(escopo.ufs.length || escopo.vendedores.length) },
     geradoEm: fmtTs(base.agora)
   };
 }
@@ -734,7 +743,8 @@ async function montarKanban(app, filtros = {}) {
 // ---------------------------------------------------------------------------
 // Detalhe de um pedido, com a linha do tempo completa
 // ---------------------------------------------------------------------------
-async function detalharPedido(app, num) {
+// Com escopo, pedido alheio ou cancelado volta null, igual a um que não existe.
+async function detalharPedido(app, num, escopo = null) {
   const n = trim(num).replace(/\D/g, '').padStart(6, '0');
   const cfg = await carregarConfig(app);
   const [lido, equipes] = await Promise.all([lerProtheus(app, { num: n }), lerEquipes(app)]);
@@ -750,6 +760,7 @@ async function detalharPedido(app, num) {
   const entregas = await lerEntregas(app, dados.nfs.map(x => trim(x.chave)));
   const agora = agoraBrasilia();
   const p = montarPedidos(dados, { cfg, equipes, entregas, agora }).find(x => x.num === n);
+  if (escopo && !(p && noEscopo(p, escopo))) return null;
   if (!p) return { num: n, cancelado: true };
 
   const { _det, ...card } = p;
@@ -816,4 +827,4 @@ async function detalharPedido(app, num) {
   };
 }
 
-module.exports = { ETAPAS, carregarConfig, sincronizarEntregas, montarKanban, detalharPedido, limparCache };
+module.exports = { ETAPAS, carregarConfig, sincronizarEntregas, montarKanban, recortar, detalharPedido, limparCache };
