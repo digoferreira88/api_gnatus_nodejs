@@ -5,6 +5,7 @@
 // Retorna HTML pronto pra impressão. Perm 16001.
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([16001, 0]);
+const { analisarChave } = require('../../services/nfseChave');
 const trim = (v) => String(v == null ? '' : v).trim();
 const esc = (v) => trim(v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -31,9 +32,11 @@ module.exports = (app) => ({
     const r = rows[0];
     if (trim(r.status) !== 'EMITIDA') return res.status(409).json({ message: 'Só é possível imprimir NFS-e com status EMITIDA.' });
 
-    // Melhor esforço: nº e data de autorização vêm do XML da NFS-e; senão, do que temos.
-    const numero = trim(r.nfse_numero) || acha(r.nfse_xml, 'nNFSe') || '—';
-    const dataAut = fmtDataHora(acha(r.nfse_xml, 'dhProc')) || fmtDataHora(r.emitido_em) || '—';
+    // Melhor esforço: nº e data de autorização vêm do XML da NFS-e; senão, do que temos (a
+    // nota do portal só tem a chave, e o nº está dentro dela).
+    const numero = trim(r.nfse_numero) || acha(r.nfse_xml, 'nNFSe') || analisarChave(r.nfse_chave).numero || '—';
+    const dataAut = fmtDataHora(acha(r.nfse_xml, 'dhProc'))
+      || (r.emitido_em ? new Date(r.emitido_em).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '—');
     const isProd = trim(r.ambiente) === 'producao';
     const prestNome = trim(process.env.NFSE_PREST_NOME) || 'GNATUS PRODUTOS MEDICOS E ODONTOLOGICOS LTDA';
     const prestCnpj = fmtCnpj(process.env.NFSE_CNPJ || '09609356000100');
