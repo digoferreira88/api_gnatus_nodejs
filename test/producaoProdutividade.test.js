@@ -147,7 +147,7 @@ test('mediana: ímpar, par, vazia e ignora não numéricos', () => {
   assert.equal(P.mediana([null, 5, NaN]), 5);
 });
 
-test('painel: ranking pela mediana (não pelo volume) e KPIs', () => {
+test('painel: ranking pelo % no padrão (não pelo volume) e KPIs', () => {
   const mk = (id, colab, horasReais, horasPadrao, extra = {}) => {
     const a = {
       id, colaborador_id: colab, produto_codigo: '006188', produto_descricao: 'KIT',
@@ -189,6 +189,17 @@ test('painel: ranking pela mediana (não pelo volume) e KPIs', () => {
   assert.equal(p.produtos[0].ops, 6);
   assert.ok(Math.abs(p.produtos[0].eficiencia - 1.05) < 1e-9);
   assert.equal(p.andamento.length, 1);
+});
+
+test('ranking: posição segue o % no padrão, mesmo com eficiência mediana menor', () => {
+  const calc = (eficiencia, resultado) => ({ status: P.STATUS.ENCERRADO, valido: true, eficiencia, resultado, qtd: 1, treal_seg: 3600, tpad_seg: 3600 * eficiencia, alertas: [] });
+  const l = (id, nome, ef, res) => ({ tipo: 'op', colaborador_id: id, colaborador_nome: nome, produto_codigo: 'X', calc: calc(ef, res) });
+  const { DENTRO, LENTO } = P.RESULTADO;
+  const p = P.montarPainel([
+    l(1, 'ANA', 1, DENTRO), l(1, 'ANA', 1, DENTRO), l(1, 'ANA', 0.5, LENTO), // mediana 1, 67%
+    l(2, 'BIA', 0.95, DENTRO), l(2, 'BIA', 0.95, DENTRO)                     // mediana 0,95, 100%
+  ], [], P.PARAM_PADRAO);
+  assert.deepEqual(p.ranking.map((r) => r.nome), ['BIA', 'ANA']);
 });
 
 test('ranking: empate na eficiência desempata pelo % no padrão antes do nº de OPs', () => {

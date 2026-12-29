@@ -179,8 +179,8 @@ function montarPainel(linhas, equipe = [], param = PARAM_PADRAO) {
   kpis.pct_no_padrao = kpis.com_padrao ? kpis.no_padrao / kpis.com_padrao : null;
   kpis.classificacao = classificar(kpis.eficiencia_tipica, tol);
 
-  // Ranking: ordena pela mediana das OPs (não por volume); OPs = tamanho da amostra.
-  // Com o teto de 100%, empate é comum: desempata pelo % de OPs no padrão, depois pelo nº de OPs.
+  // Ranking: ordena pelo % de OPs no padrão (não por volume), depois pelo nº de OPs. A eficiência
+  // saiu do ranking na tela (29/12/2026), então não define mais a posição; segue na classificação.
   // Serviços ficam em colunas próprias e não mexem na posição; quem só fez serviço
   // aparece no fim (sem eficiência de OP), para o gestor ver as horas.
   const nomes = new Map(equipe.map((e) => [Number(e.id), e.nome]));
@@ -210,7 +210,7 @@ function montarPainel(linhas, equipe = [], param = PARAM_PADRAO) {
       horas_servico: servs.filter(horasOk).reduce((s, l) => s + l.calc.treal_seg, 0) / 3600,
       eficiencia_servico: mediana(servs.filter((l) => l.calc.valido).map((l) => l.calc.eficiencia))
     };
-  }).sort((a, b) => (b.eficiencia ?? -1) - (a.eficiencia ?? -1) || (b.pct_no_padrao ?? -1) - (a.pct_no_padrao ?? -1)
+  }).sort((a, b) => (b.pct_no_padrao ?? -1) - (a.pct_no_padrao ?? -1)
     || b.ops - a.ops || b.horas_servico - a.horas_servico)
     .map((r, i) => ({ pos: i + 1, ...r }));
 
