@@ -31,14 +31,14 @@ function msgErro(resp) {
   return `HTTP ${resp.httpStatus}`;
 }
 
-// emitido_em (Date/timestamptz) -> 'YYYY-MM-DD' (F2_XNFSDT é char(8); Diego aceita
-// YYYY-MM-DD ou YYYYMMDD; omitido usa dDataBase do lado dele).
+// emitido_em (Date/timestamptz) -> 'YYYY-MM-DD' no dia de BRASÍLIA (F2_XNFSDT é char(8);
+// Diego aceita YYYY-MM-DD ou YYYYMMDD; omitido usa dDataBase do lado dele). A VPS roda em
+// UTC: pelo relógio dela, emissão depois das 21h iria com o dia seguinte.
 function ymd(d) {
   if (!d) return '';
   const dt = new Date(d);
   if (isNaN(dt.getTime())) return '';
-  const p = (n) => String(n).padStart(2, '0');
-  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
+  return dt.toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 }
 
 function config() {
