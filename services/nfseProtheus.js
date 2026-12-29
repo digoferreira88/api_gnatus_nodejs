@@ -130,23 +130,26 @@ function ehEspelho(marca, emitidaPorNos) {
 
 // Colunas das marcas (alias f2 = SF2010). A base TESTE não tem os campos F2_XNFS*: lá
 // só a TES identifica o espelho.
-async function colunasEspelho(Protheus) {
+async function colunasEspelho(Protheus, leitura = 'NOLOCK') {
   const r = await Protheus.connectAndQuery(`SELECT COL_LENGTH('SF2010', 'F2_XNFSCHV') tam`, {});
   const chave = r[0] && r[0].tam ? 'RTRIM(f2.F2_XNFSCHV)' : "''";
   return `${chave} chave,
-            CASE WHEN EXISTS (SELECT 1 FROM SD2010 d2 WITH (NOLOCK)
+            CASE WHEN EXISTS (SELECT 1 FROM SD2010 d2 WITH (${leitura})
                    WHERE d2.D_E_L_E_T_ <> '*' AND d2.D2_FILIAL = f2.F2_FILIAL AND d2.D2_DOC = f2.F2_DOC
                      AND d2.D2_SERIE = f2.F2_SERIE AND d2.D2_CLIENTE = f2.F2_CLIENTE
                      AND d2.D2_LOJA = f2.F2_LOJA AND d2.D2_TES = '${TES_ESPELHO}') THEN 1 ELSE 0 END tes_espelho`;
 }
 
 // Marcas de UMA nota (trava da emissão). null = nota não encontrada.
+// SEM NOLOCK de propósito: o Protheus grava SF2, SD2 (TES) e a chave numa transação só, e
+// uma leitura suja veria a nota sem as marcas. Aqui a consulta espera o commit. A Fila
+// segue com NOLOCK (a tela não trava; no pior caso o espelho aparece por instantes).
 async function buscarMarcaEspelho(Protheus, { serie, doc, cliente, loja }) {
-  const colunas = await colunasEspelho(Protheus);
+  const colunas = await colunasEspelho(Protheus, 'READCOMMITTEDLOCK');
   const r = await Protheus.connectAndQuery(
     `SELECT TOP 1 ${colunas}
-       FROM SF2010 f2 WITH (NOLOCK)
-      WHERE f2.D_E_L_E_T_ <> '*' AND f2.F2_SERIE = @serie AND RTRIM(f2.F2_DOC) = @doc
+       FROM SF2010 f2 WITH (READCOMMITTEDLOCK)
+      WHERE f2.D_E_L_E_T_ <> '*' AND f2.F2_SERIE = @serie AND f2.F2_DOC = @doc
         AND f2.F2_CLIENTE = @cliente AND f2.F2_LOJA = @loja
       ORDER BY tes_espelho DESC`,
     { serie: trim(serie), doc: trim(doc), cliente: trim(cliente), loja: trim(loja) });

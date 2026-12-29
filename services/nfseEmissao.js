@@ -301,7 +301,13 @@ async function emitirNota(app, { serie = 'C', doc, cliente, loja, user, observac
   // Espelho de NFS-e emitida fora da intranet (Asaas/Sagil): a NFS-e já existe. Barra antes
   // da reserva e do envio. Se a consulta falhar, a exceção sobe e nada é emitido.
   const marca = await buscarMarcaEspelho(Protheus, k);
-  if (marca && ehEspelho(marca, false)) {
+  // Sem nota confirmada no banco não segue: a leitura seguinte usa NOLOCK e poderia pegar
+  // uma nota ainda sendo gravada, sem as marcas do espelho.
+  if (!marca) {
+    return { ok: false, erro: 'NAO_ENCONTRADA', id: null,
+      mensagem: `Nota ${k.serie}/${k.doc} (cliente ${k.cliente}/${k.loja}) não encontrada na SF2 ou ainda sendo gravada. Atualize a Fila e tente de novo.` };
+  }
+  if (ehEspelho(marca, false)) {
     const nossa = await Pg.connectAndQuery(`
       SELECT id FROM tab_nfse_emitida
        WHERE filial=@f AND serie=@s AND doc=@d AND cliente=@c AND loja=@l

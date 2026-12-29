@@ -20,7 +20,7 @@ function appFalso({ marca = {}, notas = [], emitidas = [], temChave = true, falh
       Protheus: { connectAndQuery: async (sql) => {
         log.push(sql);
         if (/COL_LENGTH/.test(sql)) return [{ tam: temChave ? 50 : null }];
-        if (/TOP 1 .*tes_espelho/s.test(sql)) { if (falhaMarca) throw new Error('link caiu'); return [marca]; }
+        if (/TOP 1 .*tes_espelho/s.test(sql)) { if (falhaMarca) throw new Error('link caiu'); return marca ? [marca] : []; }
         if (/F2_EMISSAO BETWEEN/.test(sql)) return notas;
         if (/FROM SA1010/.test(sql)) return [];
         if (/FROM SF2010/.test(sql)) return [];          // buscarNotaServico: para em NAO_ENCONTRADA
@@ -74,6 +74,21 @@ test('nota comum passa pela trava e segue o fluxo normal', async () => {
 test('sem conseguir conferir o espelho, não emite', async () => {
   const app = appFalso({ falhaMarca: true });
   await assert.rejects(emitirNota(app, nota), /link caiu/);
+  assert.strictEqual(reservou(app), false);
+});
+
+test('checagem da emissão não usa leitura suja (NOLOCK) na SF2 nem na SD2', async () => {
+  const app = appFalso({ marca: { tes_espelho: 1, chave: '' } });
+  await emitirNota(app, nota);
+  const sql = app.log.find((s) => /TOP 1 .*tes_espelho/s.test(s));
+  assert.doesNotMatch(sql, /NOLOCK/);
+  assert.strictEqual(sql.match(/READCOMMITTEDLOCK/g).length, 2);
+});
+
+test('nota sem gravação confirmada não é emitida nem reservada', async () => {
+  const app = appFalso({ marca: null });
+  const r = await emitirNota(app, nota);
+  assert.strictEqual(r.erro, 'NAO_ENCONTRADA');
   assert.strictEqual(reservou(app), false);
 });
 
