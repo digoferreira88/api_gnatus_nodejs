@@ -16,6 +16,8 @@
 //   seguinte em diante), lote de até 50. Sem maxNSU no envelope — a última página
 //   é a que vem com < 50 docs (ou StatusProcessamento sem documentos).
 //
+// Situação de UMA NFS-e (validado 29/12/2026): GET {BASE}/NFSe/{chave}/Eventos, ver consultarSituacao.
+//
 // Config (.env): NFSE_ADN_BASE (default abaixo) · NFSE_CERT_PATH/NFSE_CERT_PASS (o A1).
 
 const https = require('https');
@@ -38,10 +40,10 @@ function cfg() {
   return { base: BASE(), cnpj: soDig(process.env.DFE_CNPJ || '09609356000100') };
 }
 
-function get(nsu) {
+function get(caminho, timeoutMs = 60000) {
   return new Promise((resolve, reject) => {
     let cert; try { cert = carregarCertificado(); } catch (e) { return reject(new Error('Certificado indisponível: ' + e.message)); }
-    const u = new URL(`${BASE()}/dfe/${Number(nsu) || 0}?tipoNSU=DISTRIBUICAO`);
+    const u = new URL(BASE() + caminho);
     const req = https.request({
       host: u.hostname, port: 443, path: u.pathname + u.search, method: 'GET',
       key: cert.privateKeyPem, cert: cert.chainPem || cert.certPem,
@@ -53,7 +55,7 @@ function get(nsu) {
       res.on('end', () => resolve({ status: res.statusCode, body }));
     });
     req.on('error', reject);
-    req.setTimeout(60000, () => req.destroy(new Error('timeout ADN NFS-e')));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout ADN NFS-e')));
     req.end();
   });
 }
@@ -109,7 +111,7 @@ function parseNfse(xml, chaveLote, tipoDoc) {
 
 // Consulta 1 lote a partir de ultNSU. Retorna { httpStatus, status, docs[], ultNSUlote, cheio }.
 async function consultar(ultNSU) {
-  const { status, body } = await get(ultNSU);
+  const { status, body } = await get(`/dfe/${Number(ultNSU) || 0}?tipoNSU=DISTRIBUICAO`);
   let j; try { j = JSON.parse(body); } catch (e) { j = null; }
   if (!j) return { httpStatus: status, status: 'ERRO_PARSE', docs: [], ultNSUlote: Number(ultNSU) || 0, cheio: false, raw: String(body).slice(0, 800) };
 
@@ -135,6 +137,21 @@ async function consultar(ultNSU) {
     ultNSUlote,
     cheio: lote.length >= LOTE_MAX          // lote cheio => provavelmente há mais páginas
   };
+}
+
+// A NFS-e ainda vale? O ADN devolve a nota e os eventos dela numa chamada só, e aceita chave
+// com LETRAS (o Sefin recusa: E2406). Retorna { xml, baixa }: `baixa` = evento de cancelamento
+// ou substituição ('' = vale). null = a chave não existe. Qualquer outra resposta vira
+// exceção: sem certeza, quem chamou não segue.
+async function consultarSituacao(chave) {
+  const { status, body } = await get(`/NFSe/${encodeURIComponent(chave)}/Eventos`, 30000);
+  let j = null; try { j = JSON.parse(body); } catch (e) { /* tratado abaixo */ }
+  if (status === 404 && j && j.StatusProcessamento === 'NENHUM_DOCUMENTO_LOCALIZADO') return null;
+  const lote = (j && j.LoteDFe) || [];
+  const nfse = lote.find((d) => d.TipoDocumento === 'NFSE');
+  if (status !== 200 || !nfse) throw new Error(`resposta inesperada do ADN (HTTP ${status})`);
+  const baixa = lote.find((d) => /CANCELAMENTO/.test(d.TipoEvento || ''));
+  return { xml: descompactar(nfse.ArquivoXml), baixa: baixa ? baixa.TipoEvento : '' };
 }
 
 // Ingestão (scheduler/manual): lê o cursor de NSU, consulta lote(s), grava os novos
@@ -190,4 +207,4 @@ async function ingerir(app, { maxLotes = 6 } = {}) {
   return { novos, lotes, ultNSU, status: ultStatus, ambiente };
 }
 
-module.exports = { consultar, ingerir, parseNfse, cfg, GNATUS_RAIZ };
+module.exports = { consultar, consultarSituacao, ingerir, parseNfse, cfg, GNATUS_RAIZ };

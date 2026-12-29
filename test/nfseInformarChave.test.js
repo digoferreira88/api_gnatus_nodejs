@@ -11,6 +11,8 @@ delete process.env.NFSE_CLIENTES_EXCLUIDOS;
 const writebacks = [];
 require('../services/nfseWriteback').gravarAposEmissao = async (app, id) => { writebacks.push(id); };
 require('../services/auditoria').registrar = () => {};
+let situacao;   // o que o sistema nacional responde sobre a NFS-e (Error = fora do ar)
+require('../services/nfseDistribuicaoAdn').consultarSituacao = async () => { if (situacao instanceof Error) throw situacao; return situacao; };
 const rota = require('../resources/fiscal/fiscal.nfse-informar-chave');
 const danfse = require('../resources/fiscal/fiscal.nfse-danfse');
 
@@ -19,20 +21,21 @@ const NOTA = { serie: '4', doc: '000251', cliente: '171342', loja: '01' };
 const PEDIDO = { ...NOTA, chave: CHAVE, emissao: '2026-12-22' };
 const linha = (o) => ({ id: 1, filial: '01', ...NOTA, ambiente: 'producao', status: 'REJEITADA', nfse_chave: null, cliente_nome: 'X', valor: 10, ...o });
 
-// `linhas` = conteúdo de tab_nfse_emitida; `marca` = o que o Protheus diz da nota (null = não existe).
-function appFalso({ linhas = [], marca = { chave: '' }, protheusFora = false, conflito = false } = {}) {
+// `linhas` = conteúdo de tab_nfse_emitida; `marca` = o que o Protheus diz da nota (null = não existe);
+// `excluidas` = números que saíram do Protheus.
+function appFalso({ linhas = [], marca = { chave: '' }, excluidas = [], protheusFora = false, conflito = false } = {}) {
   const gravou = [];
   const daNota = (p) => (r) => r.serie === p.s && r.doc === p.d && r.cliente === p.cli && r.loja === p.l;
   return {
     gravou,
     services: {
-      Protheus: { connectAndQuery: async (sql) => {
+      Protheus: { connectAndQuery: async (sql, p) => {
         if (protheusFora) throw new Error('link caiu');
         if (/COL_LENGTH/.test(sql)) return [{ tam: 50 }];
-        if (/SF2010 f2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) return marca ? [{ chave: marca.chave }] : [];
+        if (/SF2010 f2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) return marca && !excluidas.includes(p.doc) ? [{ chave: marca.chave }] : [];
         if (/SD2010 d2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) return marca.tes_espelho ? [{ tes_espelho: 1 }] : [];
         if (/FROM SF2010/.test(sql)) return [{ ...NOTA, emissao: '20261222', valbrut: 350.5 }];
-        if (/FROM SA1010/.test(sql)) return [{ nome: 'CLINICA TESTE' }];
+        if (/FROM SA1010/.test(sql)) return [{ nome: 'CLINICA TESTE', cgc: '12345678000199' }];
         if (/FROM SD2010/.test(sql)) return [{ item: '01', cod: 'S1', quant: 1, total: 350.5, descricao: 'SERVICO' }];
         throw new Error('consulta inesperada: ' + sql);
       } },
@@ -43,6 +46,7 @@ function appFalso({ linhas = [], marca = { chave: '' }, protheusFora = false, co
           return [{ id: 900, status: 'EMITIDA', nfse_chave: p.c, writeback: 'PENDENTE' }];
         }
         if (/^\s*UPDATE tab_nfse_emitida/.test(sql)) {
+          if (conflito) return [];
           gravou.push({ tipo: 'UPDATE', ...p });
           return [{ id: p.id, status: 'EMITIDA', nfse_chave: p.c, writeback: 'PENDENTE' }];
         }
@@ -128,6 +132,75 @@ test('sem conseguir ler o Protheus, não registra nada', async () => {
 test('chave que já está em outra nota é recusada', async () => {
   const app = appFalso({ linhas: [linha({ id: 5, doc: '000252', status: 'EMITIDA', nfse_chave: CHAVE })] });
   recusou(app, await informar(app, PEDIDO), 409, /já está registrada/);
+});
+
+// Nota refeita: excluída no Protheus e faturada de novo com outro número. A NFS-e continua
+// valendo e ficou presa à nota antiga; informar a chave na nota nova passa a NFS-e para ela.
+const xmlNfse = ({ cnpj = '12345678000199', valor = '350.50' } = {}) => `<NFSe><toma><CNPJ>${cnpj}</CNPJ></toma><vServ>${valor}</vServ></NFSe>`;
+const ANTIGA = linha({ id: 802, doc: '000250', status: 'EMITIDA', nfse_chave: CHAVE });
+const refeita = (o) => { situacao = { xml: xmlNfse(), baixa: '' }; return appFalso({ linhas: [ANTIGA], excluidas: ['000250'], ...o }); };
+
+test('nota refeita: a NFS-e passa da nota excluída para a nova e a chave segue para o Protheus', async () => {
+  const app = refeita();
+  writebacks.length = 0;
+  const r = await informar(app, PEDIDO);
+  assert.strictEqual(r.http, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual([r.body.id, r.body.status, r.body.chave, r.body.transferidaDe], [802, 'EMITIDA', CHAVE, '4/000250']);
+  assert.deepStrictEqual(app.gravou.map((g) => [g.tipo, g.id, g.s, g.d]), [['UPDATE', 802, '4', '000251']]);
+  assert.deepStrictEqual(writebacks, [802]);
+});
+
+test('nota refeita que já teve tentativa rejeitada também recebe a NFS-e', async () => {
+  const app = refeita({ linhas: [ANTIGA, linha({ id: 805 })] });
+  const r = await informar(app, { id: 805, chave: CHAVE });
+  assert.strictEqual(r.http, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(app.gravou.map((g) => [g.tipo, g.id, g.d]), [['UPDATE', 802, '000251']]);
+});
+
+test('a NFS-e de uma nota que continua no Protheus não muda de nota', async () => {
+  const app = refeita({ excluidas: [] });
+  recusou(app, await informar(app, PEDIDO), 409, /000250, que continua no Protheus/);
+});
+
+test('NFS-e cancelada ou substituída não passa para a nota refeita', async () => {
+  for (const baixa of ['CANCELAMENTO', 'CANCELAMENTO_POR_SUBSTITUICAO']) {
+    const app = refeita();
+    situacao = { xml: xmlNfse(), baixa };
+    recusou(app, await informar(app, PEDIDO), 409, /cancelada ou substituída/);
+  }
+});
+
+test('NFS-e de outro cliente ou de outro valor não passa para a nota refeita', async () => {
+  for (const outro of [{ cnpj: '99999999000199' }, { valor: '10.00' }]) {
+    const app = refeita();
+    situacao = { xml: xmlNfse(outro), baixa: '' };
+    recusou(app, await informar(app, PEDIDO), 409, /cliente ou o valor/);
+  }
+});
+
+test('sem confirmação do sistema nacional, a NFS-e não passa', async () => {
+  for (const [resposta, http] of [[new Error('timeout'), 502], [null, 409]]) {
+    const app = refeita();
+    situacao = resposta;
+    recusou(app, await informar(app, PEDIDO), http, /sistema nacional/);
+  }
+});
+
+test('cópia do Asaas não recebe a NFS-e de outra nota', async () => {
+  const app = refeita({ linhas: [ANTIGA, linha({ id: 805 })], marca: { chave: '', tes_espelho: 1 } });
+  recusou(app, await informar(app, { id: 805, chave: CHAVE }), 409, /fora da intranet/);
+});
+
+test('chave de outro ambiente, em duas notas ou sem emissão concluída não passa', async () => {
+  for (const linhas of [[{ ...ANTIGA, ambiente: 'homologacao' }], [ANTIGA, { ...ANTIGA, id: 803, doc: '000249' }], [{ ...ANTIGA, status: 'ERRO' }]]) {
+    const app = refeita({ linhas, excluidas: ['000249', '000250'] });
+    recusou(app, await informar(app, PEDIDO), 409, /já está registrada/);
+  }
+});
+
+test('se a linha mudar no meio do caminho, nada é passado', async () => {
+  const app = refeita({ conflito: true });
+  recusou(app, await informar(app, PEDIDO), 409, /Recarregue a tela/);
 });
 
 test('nota já emitida ou com emissão em andamento é recusada', async () => {
