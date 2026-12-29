@@ -116,19 +116,58 @@ function seriesServico() {
   return s.length ? [...new Set(s)] : ['C'];
 }
 
+// ESPELHO das NFS-e que a Sagil emite pelo Asaas no CNPJ da Gnatus: o Protheus recebe uma
+// cópia (séries 4, SV e C) só para a numeração andar junto. A NFS-e JÁ EXISTE — emitir
+// pela intranet criaria uma segunda da mesma venda. Marcas: TES 793 (só o espelho usa) ou
+// F2_XNFSCHV preenchida sem emissão de produção nossa (handoff Diego 29/12/2026).
+const TES_ESPELHO = '793';
+
+// `emitidaPorNos` = existe linha EMITIDA de PRODUÇÃO em tab_nfse_emitida (o writeback
+// também preenche F2_XNFSCHV, então a chave sozinha não distingue).
+function ehEspelho(marca, emitidaPorNos) {
+  return Number(marca.tes_espelho) === 1 || (!!trim(marca.chave) && !emitidaPorNos);
+}
+
+// Colunas das marcas (alias f2 = SF2010). A base TESTE não tem os campos F2_XNFS*: lá
+// só a TES identifica o espelho.
+async function colunasEspelho(Protheus) {
+  const r = await Protheus.connectAndQuery(`SELECT COL_LENGTH('SF2010', 'F2_XNFSCHV') tam`, {});
+  const chave = r[0] && r[0].tam ? 'RTRIM(f2.F2_XNFSCHV)' : "''";
+  return `${chave} chave,
+            CASE WHEN EXISTS (SELECT 1 FROM SD2010 d2 WITH (NOLOCK)
+                   WHERE d2.D_E_L_E_T_ <> '*' AND d2.D2_FILIAL = f2.F2_FILIAL AND d2.D2_DOC = f2.F2_DOC
+                     AND d2.D2_SERIE = f2.F2_SERIE AND d2.D2_CLIENTE = f2.F2_CLIENTE
+                     AND d2.D2_LOJA = f2.F2_LOJA AND d2.D2_TES = '${TES_ESPELHO}') THEN 1 ELSE 0 END tes_espelho`;
+}
+
+// Marcas de UMA nota (trava da emissão). null = nota não encontrada.
+async function buscarMarcaEspelho(Protheus, { serie, doc, cliente, loja }) {
+  const colunas = await colunasEspelho(Protheus);
+  const r = await Protheus.connectAndQuery(
+    `SELECT TOP 1 ${colunas}
+       FROM SF2010 f2 WITH (NOLOCK)
+      WHERE f2.D_E_L_E_T_ <> '*' AND f2.F2_SERIE = @serie AND RTRIM(f2.F2_DOC) = @doc
+        AND f2.F2_CLIENTE = @cliente AND f2.F2_LOJA = @loja
+      ORDER BY tes_espelho DESC`,
+    { serie: trim(serie), doc: trim(doc), cliente: trim(cliente), loja: trim(loja) });
+  return r[0] || null;
+}
+
 // Lista as notas de serviço faturadas num período (uma série ou várias).
 async function listarNotasServicoPeriodo(Protheus, { serie, series, inicio, fim }) {
   const lista = (series && series.length ? series : [serie || 'C']).map(trim).filter(Boolean);
   const p = { inicio: trim(inicio), fim: trim(fim) };
   lista.forEach((s, i) => { p[`s${i}`] = s; });
+  const colunas = await colunasEspelho(Protheus);
   return await Protheus.connectAndQuery(
     `SELECT RTRIM(F2_DOC) doc, RTRIM(F2_SERIE) serie, RTRIM(F2_CLIENTE) cliente,
-            RTRIM(F2_LOJA) loja, F2_EMISSAO emissao, F2_VALBRUT valbrut
-       FROM SF2010 WITH (NOLOCK)
+            RTRIM(F2_LOJA) loja, F2_EMISSAO emissao, F2_VALBRUT valbrut,
+            ${colunas}
+       FROM SF2010 f2 WITH (NOLOCK)
       WHERE D_E_L_E_T_ <> '*' AND F2_SERIE IN (${lista.map((_, i) => `@s${i}`).join(',')})
         AND F2_EMISSAO BETWEEN @inicio AND @fim
       ORDER BY F2_SERIE, F2_DOC`,
     p);
 }
 
-module.exports = { buscarNotaServico, listarNotasServicoPeriodo, seriesServico, splitEndereco, dataIso };
+module.exports = { buscarNotaServico, listarNotasServicoPeriodo, seriesServico, splitEndereco, dataIso, buscarMarcaEspelho, ehEspelho };

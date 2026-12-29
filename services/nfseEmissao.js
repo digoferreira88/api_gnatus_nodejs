@@ -16,7 +16,7 @@
 // NFSE_COFINS_ALIQ (3), NFSE_PISCOFINS_TPRET (0), NFSE_PTOTTRIB_FED (6.15), NFSE_NBS (0 desliga).
 // CNPJ vem do cert.
 
-const { buscarNotaServico } = require('./nfseProtheus');
+const { buscarNotaServico, buscarMarcaEspelho, ehEspelho } = require('./nfseProtheus');
 const { montarDps, ibgeMunicipio } = require('./nfseXml');
 const { assinarXml, carregarCertificado } = require('./nfseAssinatura');
 const { emitirDps, consultarDps, consultarNfse, ambiente } = require('./nfseBarretos');
@@ -296,6 +296,21 @@ async function emitirNota(app, { serie = 'C', doc, cliente, loja, user, observac
   // Não cria reserva nem toca o Protheus; só sinaliza pra quem chamou.
   if (clienteExcluido(k.cliente, k.loja)) {
     return { ok: false, excluida: true, motivo: 'CLIENTE_EXCLUIDO', id: null, cliente: k.cliente, loja: k.loja };
+  }
+
+  // Espelho de NFS-e emitida fora da intranet (Asaas/Sagil): a NFS-e já existe. Barra antes
+  // da reserva e do envio. Se a consulta falhar, a exceção sobe e nada é emitido.
+  const marca = await buscarMarcaEspelho(Protheus, k);
+  if (marca && ehEspelho(marca, false)) {
+    const nossa = await Pg.connectAndQuery(`
+      SELECT id FROM tab_nfse_emitida
+       WHERE filial=@f AND serie=@s AND doc=@d AND cliente=@c AND loja=@l
+         AND ambiente='producao' AND status='EMITIDA' LIMIT 1`,
+      { f: k.filial, s: k.serie, d: k.doc, c: k.cliente, l: k.loja });
+    if (ehEspelho(marca, nossa.length > 0)) {
+      return { ok: false, erro: 'NFSE_ESPELHO', id: null,
+        mensagem: `A nota ${k.serie}/${k.doc} já tem NFS-e emitida fora da intranet (cópia no Protheus). Não emitir de novo.` };
+    }
   }
 
   // 1) reserva a emissão (INSERT PENDENTE). Conflito = já EMITIDA ou em andamento.

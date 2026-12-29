@@ -1,10 +1,11 @@
 // GET /fiscal/nfse/fila?inicio=YYYY-MM-DD&fim=YYYY-MM-DD&pendentes=1
 // Fila de emissão de NFS-e: lista as NF de serviço (SF2 séries C e SV, ver
 // seriesServico) do período e cruza com tab_nfse_emitida pra mostrar o status
-// (NAO_EMITIDA / EMITIDA / REJEITADA / ERRO / PENDENTE). Perm 16001.
+// (NAO_EMITIDA / EMITIDA / REJEITADA / ERRO / PENDENTE). Os espelhos das NFS-e do Asaas
+// ficam de fora (ver ehEspelho); kpis.espelhos diz quantos. Perm 16001.
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([16001, 0]);
-const { listarNotasServicoPeriodo, seriesServico, dataIso } = require('../../services/nfseProtheus');
+const { listarNotasServicoPeriodo, seriesServico, dataIso, ehEspelho } = require('../../services/nfseProtheus');
 const { config, clienteExcluido } = require('../../services/nfseEmissao');
 
 const trim = (v) => String(v == null ? '' : v).trim();
@@ -65,6 +66,24 @@ module.exports = (app) => ({
     const kEmit = (s, d, c, l) => `${trim(s).toUpperCase()}|${trim(d)}|${trim(c)}|${trim(l)}`;
     const mapEmit = new Map(emit.map((e) => [kEmit(e.serie, e.doc, e.cliente, e.loja), e]));
 
+    // A chave no Protheus é sempre de produção; em homologação compara com a tabela de lá.
+    let mapProducao = mapEmit;
+    if (ambienteRotulo !== 'producao') {
+      try {
+        const prod = await Pg.connectAndQuery(
+          `SELECT serie, doc, cliente, loja, status FROM tab_nfse_emitida WHERE ambiente='producao' AND status='EMITIDA'`, {});
+        mapProducao = new Map(prod.map((e) => [kEmit(e.serie, e.doc, e.cliente, e.loja), e]));
+      } catch (e) {
+        return res.status(500).json({ message: 'Erro ao ler emissões: ' + e.message });
+      }
+    }
+    const totalLido = notas.length;
+    notas = notas.filter((n) => {
+      const e = mapProducao.get(kEmit(n.serie, n.doc, n.cliente, n.loja));
+      return !ehEspelho(n, !!e && e.status === 'EMITIDA');
+    });
+    const totEspelhos = totalLido - notas.length;
+
     // Corte de emissão (YYYYMMDD): NF de serviço faturada ANTES desta data e sem
     // registro de emissão = LEGADA (a NFS-e já foi feita MANUALMENTE no portal antes
     // da automação). Não são re-emitíveis pela intranet — re-emitir duplicaria a nota
@@ -97,6 +116,7 @@ module.exports = (app) => ({
       emitidas: docs.filter((d) => d.status === 'EMITIDA').length,
       rejeitadas: docs.filter((d) => d.status === 'REJEITADA' || d.status === 'ERRO').length,
       excluidas: totExcluidas,
+      espelhos: totEspelhos,
       legadas: docs.filter((d) => d.status === 'LEGADA').length,
       valorTotal: +docs.reduce((s, d) => s + d.valor, 0).toFixed(2)
     };
