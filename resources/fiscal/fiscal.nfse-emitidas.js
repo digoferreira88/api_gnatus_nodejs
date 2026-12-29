@@ -21,7 +21,12 @@ module.exports = (app) => ({
     const status = trim(req.query.status);
     const ambiente = trim(req.query.ambiente) || config().ambienteRotulo;
 
-    const cond = [`ambiente = @amb`, `criado_em >= @ini::timestamptz`, `criado_em < ((@fim)::date + 1)`];
+    // Vale o dia da EMISSÃO: nota emitida no portal e registrada depois aparece no dia em que saiu.
+    // Tentativa sem NFS-e não tem data de emissão: vale o dia em que foi feita.
+    // Sempre no dia de Brasília: o banco da VPS roda em UTC, e a nota das 21h30 cairia no dia seguinte.
+    const DATA = 'COALESCE(emitido_em, criado_em)';
+    const inicioDoDia = (dia) => `(${dia})::timestamp AT TIME ZONE 'America/Sao_Paulo'`;
+    const cond = [`ambiente = @amb`, `${DATA} >= ${inicioDoDia('@ini::date')}`, `${DATA} < ${inicioDoDia('@fim::date + 1')}`];
     const params = { amb: ambiente, ini: inicio, fim };
     if (status) { cond.push(`status = @st`); params.st = status; }
 
@@ -35,7 +40,7 @@ module.exports = (app) => ({
                emitido_por, emitido_em, criado_em
           FROM tab_nfse_emitida
          WHERE ${cond.join(' AND ')}
-         ORDER BY criado_em DESC LIMIT 1000`, params);
+         ORDER BY ${DATA} DESC LIMIT 1000`, params);
     } catch (e) {
       return res.status(500).json({ message: 'Erro ao ler emissões: ' + e.message });
     }
