@@ -66,6 +66,7 @@ function protheusFalso() {
   return {
     connectAndQuery: async (sql) => {
       if (/COL_LENGTH/.test(sql)) return [{ tam: 50 }];
+      if (/FROM SD2010 d2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) return [];   // sem marca de espelho
       if (/FROM SF2010/.test(sql)) return [{ doc: '000175', serie: '4', emissao: '20261209', cliente: '000004', loja: '01', valbrut: 1728 }];
       if (/FROM SA1010/.test(sql)) return [{ nome: 'CARLOS LOUREIRO NETO', cgc: '', pessoa: 'F', endereco: 'RUA SAMUEL MORSE, 120 CJ 164', bairro: 'BROOKLIN', codmun: '50308', uf: 'SP', cep: '', im: '', email: 'loureiro.neto@uol.com.br' }];
       if (/FROM SD2010/.test(sql)) return [{ item: '01', cod: '010072', quant: 1, total: 569, pedido: '093230', descricao: 'SERVIÇO DE INSTALAÇÃO CONSULTÓRIOS', codiss: '', tipo: 'SV', aliqiss: 0, tribmun: '' }];

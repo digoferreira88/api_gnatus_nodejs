@@ -12,7 +12,7 @@ process.env.NFSE_AMBIENTE = 'producao';
 delete process.env.NFSE_CLIENTES_EXCLUIDOS;
 delete process.env.NFSE_EMISSAO_CORTE;
 
-function appFalso({ marca = {}, notas = [], emitidas = [], temChave = true, falhaMarca = false }) {
+function appFalso({ marca = {}, notas = [], emitidas = [], temChave = true, falhaMarca = false, falhaItem = false }) {
   const log = [];
   return {
     log,
@@ -20,7 +20,8 @@ function appFalso({ marca = {}, notas = [], emitidas = [], temChave = true, falh
       Protheus: { connectAndQuery: async (sql) => {
         log.push(sql);
         if (/COL_LENGTH/.test(sql)) return [{ tam: temChave ? 50 : null }];
-        if (/TOP 1 .*tes_espelho/s.test(sql)) { if (falhaMarca) throw new Error('link caiu'); return marca ? [marca] : []; }
+        if (/FROM SF2010 f2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) { if (falhaMarca) throw new Error('link caiu'); return marca ? [{ chave: marca.chave }] : []; }
+        if (/FROM SD2010 d2 WITH \(READCOMMITTEDLOCK\)/.test(sql)) { if (falhaItem) throw new Error('deadlock'); return marca.tes_espelho ? [{ tes_espelho: 1 }] : []; }
         if (/F2_EMISSAO BETWEEN/.test(sql)) return notas;
         if (/FROM SA1010/.test(sql)) return [];
         if (/FROM SF2010/.test(sql)) return [];          // buscarNotaServico: para em NAO_ENCONTRADA
@@ -77,12 +78,28 @@ test('sem conseguir conferir o espelho, não emite', async () => {
   assert.strictEqual(reservou(app), false);
 });
 
-test('checagem da emissão não usa leitura suja (NOLOCK) na SF2 nem na SD2', async () => {
+test('falha ao ler os itens (ex.: vítima de deadlock) também não emite', async () => {
+  const app = appFalso({ falhaItem: true, marca: { tes_espelho: 0, chave: '' } });
+  await assert.rejects(emitirNota(app, nota), /deadlock/);
+  assert.strictEqual(reservou(app), false);
+});
+
+test('checagem da emissão: SF2 antes da SD2, sem NOLOCK, com seek e prioridade baixa', async () => {
   const app = appFalso({ marca: { tes_espelho: 1, chave: '' } });
   await emitirNota(app, nota);
-  const sql = app.log.find((s) => /TOP 1 .*tes_espelho/s.test(s));
-  assert.doesNotMatch(sql, /NOLOCK/);
-  assert.strictEqual(sql.match(/READCOMMITTEDLOCK/g).length, 2);
+  const lidas = app.log.filter((s) => /FROM S[FD]2010/.test(s));
+  assert.strictEqual(lidas.length, 2);
+  assert.match(lidas[0], /FROM SF2010/);
+  assert.match(lidas[1], /FROM SD2010/);
+  for (const s of lidas) {
+    assert.doesNotMatch(s, /NOLOCK/);
+    assert.match(s, /READCOMMITTEDLOCK/);
+    assert.match(s, /SET DEADLOCK_PRIORITY LOW/);
+    assert.match(s, /_FILIAL = CAST\(@filial AS varchar\(2\)\)/);
+    // parâmetro sem CAST vai como nvarchar e perde o índice
+    assert.doesNotMatch(s.replace(/CAST\(@\w+ AS varchar\(\d\)\)/g, ''), /@\w/);
+  }
+  assert.match(lidas[1], /D2_TES = '793' AND d2\.D2_ORIGLAN = 'LF'/);
 });
 
 test('nota sem gravação confirmada não é emitida nem reservada', async () => {
@@ -97,7 +114,7 @@ test('base sem F2_XNFSCHV (TESTE): a consulta não cita a coluna e a TES continu
   await listarNotasServicoPeriodo(app.services.Protheus, { series: ['4'], inicio: '20261201', fim: '20261231' });
   const sql = app.log.find((s) => /F2_EMISSAO BETWEEN/.test(s));
   assert.doesNotMatch(sql, /RTRIM\(f2\.F2_XNFSCHV\)/);
-  assert.match(sql, /D2_TES = '793'/);
+  assert.match(sql, /D2_TES = '793' AND d2\.D2_ORIGLAN = 'LF'/);
 });
 
 test('Fila esconde os espelhos e mantém pendentes e emitidas', async () => {

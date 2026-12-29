@@ -118,7 +118,7 @@ function seriesServico() {
 
 // ESPELHO das NFS-e que a Sagil emite pelo Asaas no CNPJ da Gnatus: o Protheus recebe uma
 // cópia (séries 4, SV e C) só para a numeração andar junto. A NFS-e JÁ EXISTE — emitir
-// pela intranet criaria uma segunda da mesma venda. Marcas: TES 793 (só o espelho usa) ou
+// pela intranet criaria uma segunda da mesma venda. Marcas: TES 793 com origem 'LF' ou
 // F2_XNFSCHV preenchida sem emissão de produção nossa (handoff Diego 29/12/2026).
 const TES_ESPELHO = '793';
 
@@ -128,32 +128,46 @@ function ehEspelho(marca, emitidaPorNos) {
   return Number(marca.tes_espelho) === 1 || (!!trim(marca.chave) && !emitidaPorNos);
 }
 
-// Colunas das marcas (alias f2 = SF2010). A base TESTE não tem os campos F2_XNFS*: lá
-// só a TES identifica o espelho.
-async function colunasEspelho(Protheus, leitura = 'NOLOCK') {
+// Item do espelho: TES 793 E origem 'LF' (a MATA920 grava 'LF'). Sem a origem, uma venda
+// comum lançada com a 793 por engano sumiria da Fila e nunca seria emitida.
+const ITEM_ESPELHO = `d2.D2_TES = '${TES_ESPELHO}' AND d2.D2_ORIGLAN = 'LF'`;
+
+// Expressão da chave (alias f2 = SF2010). A base TESTE não tem os campos F2_XNFS*: lá só o
+// item (TES + origem) identifica o espelho.
+async function colunaChave(Protheus) {
   const r = await Protheus.connectAndQuery(`SELECT COL_LENGTH('SF2010', 'F2_XNFSCHV') tam`, {});
-  const chave = r[0] && r[0].tam ? 'RTRIM(f2.F2_XNFSCHV)' : "''";
-  return `${chave} chave,
-            CASE WHEN EXISTS (SELECT 1 FROM SD2010 d2 WITH (${leitura})
-                   WHERE d2.D_E_L_E_T_ <> '*' AND d2.D2_FILIAL = f2.F2_FILIAL AND d2.D2_DOC = f2.F2_DOC
-                     AND d2.D2_SERIE = f2.F2_SERIE AND d2.D2_CLIENTE = f2.F2_CLIENTE
-                     AND d2.D2_LOJA = f2.F2_LOJA AND d2.D2_TES = '${TES_ESPELHO}') THEN 1 ELSE 0 END tes_espelho`;
+  return r[0] && r[0].tam ? 'RTRIM(f2.F2_XNFSCHV)' : "''";
 }
 
 // Marcas de UMA nota (trava da emissão). null = nota não encontrada.
 // SEM NOLOCK de propósito: o Protheus grava SF2, SD2 (TES) e a chave numa transação só, e
 // uma leitura suja veria a nota sem as marcas. Aqui a consulta espera o commit. A Fila
 // segue com NOLOCK (a tela não trava; no pior caso o espelho aparece por instantes).
-async function buscarMarcaEspelho(Protheus, { serie, doc, cliente, loja }) {
-  const colunas = await colunasEspelho(Protheus, 'READCOMMITTEDLOCK');
-  const r = await Protheus.connectAndQuery(
-    `SELECT TOP 1 ${colunas}
+//   - SF2 primeiro e SD2 DEPOIS, em duas consultas: se a SF2 apareceu, o commit já saiu e
+//     a SD2 está completa. Na ordem inversa daria "nota sem 793".
+//   - filial + CAST p/ varchar: o driver manda nvarchar, que tira o seek do índice
+//     (FILIAL+DOC+SERIE) e faria a checagem esperar QUALQUER nota da filial em gravação.
+//   - DEADLOCK_PRIORITY LOW: em deadlock cai a checagem (que então não emite), não o
+//     faturamento. Vale só nesta consulta, não fica na conexão do pool.
+async function buscarMarcaEspelho(Protheus, { filial = '01', serie, doc, cliente, loja }) {
+  const p = { filial: trim(filial), serie: trim(serie), doc: trim(doc), cliente: trim(cliente), loja: trim(loja) };
+  const chave = await colunaChave(Protheus);
+  const nota = await Protheus.connectAndQuery(
+    `SET DEADLOCK_PRIORITY LOW;
+     SELECT TOP 1 ${chave} chave
        FROM SF2010 f2 WITH (READCOMMITTEDLOCK)
-      WHERE f2.D_E_L_E_T_ <> '*' AND f2.F2_SERIE = @serie AND f2.F2_DOC = @doc
-        AND f2.F2_CLIENTE = @cliente AND f2.F2_LOJA = @loja
-      ORDER BY tes_espelho DESC`,
-    { serie: trim(serie), doc: trim(doc), cliente: trim(cliente), loja: trim(loja) });
-  return r[0] || null;
+      WHERE f2.F2_FILIAL = CAST(@filial AS varchar(2)) AND f2.F2_DOC = CAST(@doc AS varchar(9))
+        AND f2.F2_SERIE = CAST(@serie AS varchar(3)) AND f2.F2_CLIENTE = CAST(@cliente AS varchar(6))
+        AND f2.F2_LOJA = CAST(@loja AS varchar(2)) AND f2.D_E_L_E_T_ <> '*'`, p);
+  if (!nota.length) return null;
+  const item = await Protheus.connectAndQuery(
+    `SET DEADLOCK_PRIORITY LOW;
+     SELECT TOP 1 1 tes_espelho
+       FROM SD2010 d2 WITH (READCOMMITTEDLOCK)
+      WHERE d2.D2_FILIAL = CAST(@filial AS varchar(2)) AND d2.D2_DOC = CAST(@doc AS varchar(9))
+        AND d2.D2_SERIE = CAST(@serie AS varchar(3)) AND d2.D2_CLIENTE = CAST(@cliente AS varchar(6))
+        AND d2.D2_LOJA = CAST(@loja AS varchar(2)) AND d2.D_E_L_E_T_ <> '*' AND ${ITEM_ESPELHO}`, p);
+  return { chave: nota[0].chave, tes_espelho: item.length ? 1 : 0 };
 }
 
 // Lista as notas de serviço faturadas num período (uma série ou várias).
@@ -161,11 +175,15 @@ async function listarNotasServicoPeriodo(Protheus, { serie, series, inicio, fim 
   const lista = (series && series.length ? series : [serie || 'C']).map(trim).filter(Boolean);
   const p = { inicio: trim(inicio), fim: trim(fim) };
   lista.forEach((s, i) => { p[`s${i}`] = s; });
-  const colunas = await colunasEspelho(Protheus);
+  const chave = await colunaChave(Protheus);
   return await Protheus.connectAndQuery(
     `SELECT RTRIM(F2_DOC) doc, RTRIM(F2_SERIE) serie, RTRIM(F2_CLIENTE) cliente,
             RTRIM(F2_LOJA) loja, F2_EMISSAO emissao, F2_VALBRUT valbrut,
-            ${colunas}
+            ${chave} chave,
+            CASE WHEN EXISTS (SELECT 1 FROM SD2010 d2 WITH (NOLOCK)
+                   WHERE d2.D_E_L_E_T_ <> '*' AND d2.D2_FILIAL = f2.F2_FILIAL AND d2.D2_DOC = f2.F2_DOC
+                     AND d2.D2_SERIE = f2.F2_SERIE AND d2.D2_CLIENTE = f2.F2_CLIENTE
+                     AND d2.D2_LOJA = f2.F2_LOJA AND ${ITEM_ESPELHO}) THEN 1 ELSE 0 END tes_espelho
        FROM SF2010 f2 WITH (NOLOCK)
       WHERE D_E_L_E_T_ <> '*' AND F2_SERIE IN (${lista.map((_, i) => `@s${i}`).join(',')})
         AND F2_EMISSAO BETWEEN @inicio AND @fim
