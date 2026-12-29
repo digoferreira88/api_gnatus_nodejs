@@ -1,5 +1,5 @@
 {
-  "versao": "2026-12-17b",
+  "versao": "2026-12-21",
   "conferido_em": "2026-12-17",
   "uso": "Lido pela carga do Validador (web/carga.py). Cada valor tem fonte e diz se foi confirmado. Mudou a norma: atualize aqui, com fonte e data, e rode a carga de novo.",
   "aliquotas": {
@@ -851,5 +851,442 @@
     "aprovacao_nt_v1_61_por_atc": {
       "confirmado": false
     }
+  },
+  "pis_cofins": {
+    "exclusao_icms_base_credito": {
+      "regra": "O ICMS destacado na nota de compra não dá crédito de PIS e COFINS",
+      "vigencia": "2023-05-01",
+      "fonte": "Lei 14.592/2023, art. 6º e 7º (Lei 10.637/2002 e Lei 10.833/2003, art. 3º, § 2º, III); antes, MP 1.159/2023",
+      "protheus": "A2_DEDBSPC do fornecedor: 1 Legado e 3 ICMS tiram o ICMS da base do crédito; 5 Nenhum deixa. Medido na Gnatus em 17/12/2026: 2.600 fornecedores com Legado (0 itens com ICMS na base) e 2.607 com Nenhum (7.386 itens com ICMS na base em 2026)",
+      "verificacao": "k9",
+      "confirmado": true
+    },
+    "exclusao_icms_base_debito": {
+      "regra": "O ICMS destacado na venda não compõe a base de PIS e COFINS",
+      "vigencia": "2017-03-15",
+      "fonte": "STF, RE 574.706 (Tema 69), com modulação em 13/05/2021; Lei 14.592/2023",
+      "protheus": "Medido na Gnatus em 17/12/2026: só 159 de 25.611 itens de venda de 2026 com excesso de base (R$ 22,8 mil de base, R$ 2,1 mil de tributo); está certo, não virou verificação",
+      "confirmado": true
+    },
+    "extincao": {
+      "data": "2027-01-01",
+      "fonte": "EC 132/2023; LC 214/2025",
+      "confirmado": true
+    }
+  },
+  "origem_mercadoria": {
+    "tabela_a": {
+      "0": "Nacional, exceto 3, 4, 5 e 8",
+      "1": "Estrangeira, importação direta, exceto 6",
+      "2": "Estrangeira, adquirida no mercado interno, exceto 7",
+      "3": "Nacional, conteúdo de importação acima de 40% e até 70%",
+      "4": "Nacional, produção conforme processo produtivo básico (PPB)",
+      "5": "Nacional, conteúdo de importação até 40%",
+      "6": "Estrangeira, importação direta, sem similar nacional (lista CAMEX) ou gás natural",
+      "7": "Estrangeira, adquirida no mercado interno, sem similar nacional (lista CAMEX) ou gás natural",
+      "8": "Nacional, conteúdo de importação acima de 70%"
+    },
+    "revenda": {
+      "1": "2",
+      "6": "7"
+    },
+    "revenda_nota": "Quem revende mercadoria que o fornecedor importou (1 ou 6) declara 2 ou 7; as demais origens se repetem na revenda",
+    "icms_interestadual_importado_pct": 4.0,
+    "icms_interestadual_importado_origens": [
+      "1",
+      "2",
+      "3",
+      "8"
+    ],
+    "ppb_nota": "A origem 4 exige habilitação em PPB (Decreto-Lei 288/67, Leis 8.248/91, 8.387/91, 10.176/01 e 11.484/07). Medido na Gnatus em 17/12/2026: 4.511 produtos ativos com origem 4, 4.472 de revenda com NCM 9018.49.99, R$ 83,9 mi vendidos em 2026; a Alliage (fabricante do grupo) emite 479 itens com origem 4 e 996 com origem 0 em 2026. O Fiscal confirma a habilitação",
+    "fonte": "Ajuste SINIEF 20/2012 (Tabela A, origem da mercadoria); Resolução do Senado 13/2012; Convênio ICMS 38/2013",
+    "verificacao": "p7",
+    "confirmado": true
+  },
+  "ncm_x_descricao": {
+    "verificacao": "p8",
+    "o_que_e": "Indício de NCM errado: o código aponta para um tipo de mercadoria e a descrição do produto diz outra coisa. Quem não aparece aqui não está provado certo.",
+    "como_funciona": "As palavras valem no começo de uma palavra da descrição, sem acento. posicoes: produto com o NCM que começa por \"ncm\" precisa ter uma das palavras. inicio_da_descricao: produto cuja descrição começa por uma das palavras precisa ter o NCM num dos capítulos.",
+    "posicoes": [
+      {
+        "ncm": "2710",
+        "mercadoria": "óleos e lubrificantes de petróleo",
+        "palavras": [
+          "OLEO",
+          "LUBRIF",
+          "VASELINA",
+          "PARAFINA",
+          "GRAXA",
+          "SPRAY",
+          "QUEROSENE",
+          "DIESEL",
+          "GASOLINA",
+          "COMBUSTIVEL",
+          "DESENGRIP",
+          "FLUIDO"
+        ]
+      },
+      {
+        "ncm": "2901",
+        "mercadoria": "hidrocarbonetos, como o etileno",
+        "palavras": [
+          "ETILENO",
+          "GAS",
+          "HIDROCARBONETO",
+          "BUTANO",
+          "ACETILENO"
+        ]
+      },
+      {
+        "ncm": "300640",
+        "mercadoria": "cimentos e resinas para obturação dentária ou reconstituição óssea",
+        "palavras": [
+          "CIMENTO",
+          "RESINA",
+          "OBTURA",
+          "RESTAURA",
+          "IONOMERO",
+          "OSSE",
+          "OSSO",
+          "ENXERTO",
+          "DENTIN",
+          "AMALGAMA"
+        ]
+      },
+      {
+        "ncm": "3506",
+        "mercadoria": "colas, e não de etiquetas ou fitas adesivas",
+        "palavras": [
+          "COLA",
+          "SELANTE",
+          "INSTANT",
+          "INTANTAN",
+          "BONDER",
+          "POROSO"
+        ],
+        "aceita_peso_ou_volume": true
+      },
+      {
+        "ncm": "4814",
+        "mercadoria": "papel de parede",
+        "palavras": [
+          "PAPEL",
+          "PAREDE"
+        ]
+      },
+      {
+        "ncm": "4909",
+        "mercadoria": "cartões-postais e de felicitação",
+        "palavras": [
+          "CARTAO",
+          "CARTOES",
+          "POSTAL"
+        ]
+      },
+      {
+        "ncm": "5703",
+        "mercadoria": "tapetes têxteis",
+        "palavras": [
+          "TAPETE",
+          "CARPETE",
+          "PASSADEIRA",
+          "CAPACHO"
+        ]
+      },
+      {
+        "ncm": "5903",
+        "mercadoria": "tecidos revestidos com plástico",
+        "palavras": [
+          "TECIDO",
+          "LAMINADO",
+          "COURVIN",
+          "COURO",
+          "FORRO",
+          "NAPA",
+          "LONA"
+        ]
+      },
+      {
+        "ncm": "7205",
+        "mercadoria": "granalha e pó de ferro ou aço",
+        "palavras": [
+          "GRANALHA",
+          "PO DE"
+        ]
+      },
+      {
+        "ncm": "8708",
+        "mercadoria": "peças de automóvel",
+        "palavras": [
+          "AUTOMOV",
+          "AUTOMOT",
+          "VEICUL",
+          "CARRO",
+          "CAMINHAO"
+        ]
+      },
+      {
+        "ncm": "87149",
+        "mercadoria": "peças de bicicleta",
+        "palavras": [
+          "BICICLETA",
+          "BIKE",
+          "CICLO"
+        ]
+      },
+      {
+        "ncm": "9504",
+        "mercadoria": "videogames e jogos",
+        "palavras": [
+          "GAME",
+          "JOGO",
+          "BARALHO"
+        ]
+      },
+      {
+        "ncm": "9606",
+        "mercadoria": "botões de roupa",
+        "palavras": [
+          "ROUPA",
+          "AVENTAL",
+          "JALECO",
+          "UNIFORME",
+          "CAMISA"
+        ]
+      },
+      {
+        "ncm": "9617",
+        "mercadoria": "garrafas térmicas",
+        "palavras": [
+          "GARRAFA",
+          "TERMIC",
+          "COPO",
+          "SQUEEZE",
+          "JARRA"
+        ]
+      },
+      {
+        "ncm": "9701",
+        "mercadoria": "quadros e pinturas feitos à mão",
+        "palavras": [
+          "QUADRO",
+          "PINTURA",
+          "TELA",
+          "OBRA DE ARTE"
+        ]
+      }
+    ],
+    "inicio_da_descricao": [
+      {
+        "palavras": [
+          "RESISTOR",
+          "CAPACITOR",
+          "DIODO",
+          "TRANSISTOR",
+          "TRIAC",
+          "INDUTOR",
+          "VARISTOR",
+          "MICROCONTROLADOR",
+          "CIRCUITO INTEGRADO",
+          "CONTATOR",
+          "RELE",
+          "FUSIVEL",
+          "LED",
+          "POTENCIOMETRO",
+          "CRISTAL",
+          "TRANSFORMADOR",
+          "PLACA DE CONTROLE",
+          "PLACA CONTROLADORA",
+          "PCI"
+        ],
+        "mercadoria": "componente elétrico ou eletrônico",
+        "capitulos": [
+          "84",
+          "85",
+          "90",
+          "94"
+        ]
+      },
+      {
+        "palavras": [
+          "PARAFUSO",
+          "PORCA",
+          "ARRUELA"
+        ],
+        "mercadoria": "parafuso, porca ou arruela",
+        "capitulos": [
+          "39",
+          "40",
+          "73",
+          "74",
+          "75",
+          "76",
+          "78",
+          "79",
+          "81",
+          "84",
+          "85",
+          "90",
+          "94"
+        ]
+      }
+    ],
+    "conferidos": {},
+    "conferidos_nota": "Produto que o Fiscal conferiu e está certo apesar do aviso: \"código\": \"motivo, quem e quando\". Sai da p8.",
+    "medido": "21/12/2026, 16.416 produtos ativos: 668 apontados (327 no 2710, 187 no 3006.40 e 74 no 3506), 11 vendidos e 78 com alguma nota no ano. Conector ficou de fora da regra de componentes: conector de tubo é de plástico.",
+    "fonte": "Texto das posições e notas da TIPI (Decreto 11.158/2022, atualizada até o Ato Declaratório Executivo RFB 5, de 22/09/2026); palavras calibradas com o cadastro da Gnatus",
+    "confirmado": true,
+    "confirmado_nota": "Confirmado é o texto oficial das posições. Cada produto apontado continua sendo indício: o NCM certo quem decide é o Fiscal."
+  },
+  "ncm_zerado": {
+    "verificacao": "p3, p6",
+    "tipos_permitidos": [
+      "SV",
+      "MO"
+    ],
+    "codigos_permitidos": "CFOP\\d{4}|004661|R40997001401263|R40997001401264",
+    "motivo": "NCM 00000000 só vale para item sem mercadoria: serviço, mão de obra, três códigos de despesa que são serviço (frete, licenciamento e manutenção) e o item de ajuste de imposto (CFOP5602 e CFOP5605, saldo de ICMS entre estabelecimentos). Despesa que é mercadoria (material de escritório, celular) tem de ter NCM",
+    "fonte": "Manual de Orientação do Contribuinte da NF-e, regra I05-10: 00 para item de serviço ou sem produto; observação 3 (NT 2014/004): 00000000 para operação impossível de classificar",
+    "confirmado": true
+  },
+  "tipo_x_cfop": {
+    "verificacao": "p9",
+    "cfop_finais": {
+      "venda_producao": [
+        "101",
+        "103",
+        "105",
+        "107",
+        "109",
+        "111",
+        "113",
+        "116",
+        "118",
+        "122",
+        "401",
+        "402"
+      ],
+      "venda_revenda": [
+        "102",
+        "104",
+        "106",
+        "108",
+        "110",
+        "112",
+        "114",
+        "115",
+        "117",
+        "119",
+        "120",
+        "123",
+        "403",
+        "405"
+      ],
+      "compra_industrializacao": [
+        "101",
+        "111",
+        "116",
+        "120",
+        "122",
+        "401"
+      ],
+      "compra_revenda": [
+        "102",
+        "113",
+        "117",
+        "118",
+        "121",
+        "403"
+      ],
+      "compra_consumo": [
+        "556",
+        "407"
+      ],
+      "compra_ativo": [
+        "551",
+        "406"
+      ]
+    },
+    "contradicoes": [
+      {
+        "movimento": "venda",
+        "cfop": "venda_producao",
+        "tipos": [
+          "MR",
+          "MP",
+          "EM",
+          "MC",
+          "AI",
+          "DE"
+        ],
+        "texto": "vendido como produção própria"
+      },
+      {
+        "movimento": "venda",
+        "cfop": "venda_revenda",
+        "tipos": [
+          "PA",
+          "PI"
+        ],
+        "texto": "vendido como revenda"
+      },
+      {
+        "movimento": "compra",
+        "cfop": "compra_industrializacao",
+        "tipos": [
+          "MR",
+          "MC",
+          "AI",
+          "PA"
+        ],
+        "texto": "comprado para industrialização"
+      },
+      {
+        "movimento": "compra",
+        "cfop": "compra_revenda",
+        "tipos": [
+          "MP",
+          "EM",
+          "PI",
+          "MC",
+          "AI",
+          "PA"
+        ],
+        "texto": "comprado para revenda"
+      },
+      {
+        "movimento": "compra",
+        "cfop": "compra_consumo",
+        "tipos": [
+          "MP",
+          "EM",
+          "PI",
+          "PA",
+          "MR",
+          "SV"
+        ],
+        "texto": "comprado para uso e consumo"
+      },
+      {
+        "movimento": "compra",
+        "cfop": "compra_ativo",
+        "tipos": [
+          "MP",
+          "EM",
+          "PI",
+          "PA",
+          "MR"
+        ],
+        "texto": "comprado para o ativo imobilizado"
+      }
+    ],
+    "conferidos": {},
+    "conferidos_nota": "Produto em que o tipo e a TES estão certos apesar do aviso (por exemplo, usado na produção e também vendido): \"código\": \"motivo, quem e quando\". Sai da p9.",
+    "fora": "Tipos GN, MA, MO e SM; serviço, salvo comprado para uso e consumo; compra de combustível ou lubrificante (653), que o CFOP admite consumido na industrialização; 6.404, que não diz se a mercadoria é própria ou de terceiros; remessas, retornos e demais CFOPs.",
+    "medido": "2026 até 21/12, todas da filial 01: 255 produtos MR vendidos como produção própria (R$ 15,2 milhões, com R$ 307 mil de IPI destacado), 99 PA vendidos como revenda (R$ 1,4 milhão), 168 MR comprados para industrialização (R$ 10,3 milhões). IPI das vendas com CFOP de produção própria: R$ 320.971, dos quais R$ 287.120 em produto importado pela Gnatus (entrada de importação no ano ou origem 1 ou 6). Cruzando com as ordens de produção, em 1.925 dos 5.392 itens apontados na primeira medição o CFOP está certo: em 1.894 o errado é o tipo e em 31 nada está errado.",
+    "ipi": "Até 31/12/2026. Quem revende produto acabado comprado no Brasil, em regra, não destaca IPI. Destaca IPI mesmo na revenda: quem importou o produto, direto, por encomenda ou por conta e ordem (RIPI, Decreto 7.212/2010, art. 9º, I e IX; STF, Tema 906); quem mandou industrializar fora com material seu (art. 9º, IV); e a indústria que vende matéria-prima, produto intermediário ou embalagem comprados a quem vai industrializar ou revender (art. 9º, § 6º). Ao corrigir o CFOP de produto importado por nós, manter o IPI.",
+    "fonte": "Convênio s/nº de 15/12/1970, Anexo II (tabela de CFOP), na redação do Ajuste SINIEF 03/24, com efeitos desde 01/06/2024",
+    "confirmado": true,
+    "confirmado_nota": "Confirmada é a tabela de CFOP. Cada contradição é indício: o Fiscal decide produto a produto."
   }
 }

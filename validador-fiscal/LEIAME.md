@@ -2,17 +2,21 @@
 
 | Arquivo | De quem é |
 |---|---|
-| `web/carga.py` | Diego, com a correção abaixo. |
+| `web/carga.py` | Diego (versão de 29/12/2026), com os ajustes de texto abaixo. |
 | `conhecimento/regras.json` | Diego. Não editar aqui. |
 | `ponte.py` | Intranet. Liga a `carga.py` ao `services/validadorFiscal.js`. |
 
 **Atualizar com uma versão nova do Diego:** copiar os dois arquivos dele por cima, nos mesmos lugares (a `carga.py`
-procura o `regras.json` em `../conhecimento/`), rodar `npm test` e gerar a página de novo no frontend com
-`node scripts/gerar-validador-reforma.cjs`.
+procura o `regras.json` em `../conhecimento/`), rodar `node --test test/validadorFiscal.test.js`, refazer os ajustes
+que o teste acusar, copiar o pacote dele para `docs/fiscal/validador-fiscal/` e gerar a página de novo no frontend
+com `node scripts/gerar-validador-reforma.cjs`.
 
-**Única diferença para o arquivo do Diego** (18/12/2026): na verificação p1 o texto saía "60%%" na tela; aqui está "60%".
-Se a versão nova dele ainda trouxer o erro, o teste 'nenhum texto da tela sai com "%%"' falha: trocar `60%%` por `60%`
-nas duas linhas da p1. Os outros `%%` do arquivo passam pela formatação do Python e estão certos.
+**Diferenças para o arquivo do Diego** (só textos da tela; cada uma tem um teste que falha se a cópia trouxer o original):
+
+1. "%%" aparecendo na tela: `60%%` nas duas linhas da p1 e `80%%` na p7 viram `60%` e `80%`. Os outros `%%` do
+   arquivo passam pela formatação do Python e estão certos.
+2. Menção à "planilha de correção", que a intranet ainda não tem: na p7, p8, p9 e k9 o texto manda corrigir no cadastro
+   do Protheus. Quando a correção por planilha entrar na intranet, voltar aos textos dele e tirar o teste.
 
 **Servidor:** precisa de Python 3 (só a biblioteca padrão). Variáveis opcionais no `.env`:
 

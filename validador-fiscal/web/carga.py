@@ -2,7 +2,7 @@
 Carga do Validador Fiscal da Reforma Tributaria (so leitura).
 
 Le o Protheus pela API padrao de leitura do framework
-(GET /api/framework/v1/genericQuery), calcula as 34 verificacoes e grava o retrato em
+(GET /api/framework/v1/genericQuery), calcula as verificacoes e grava o retrato em
 %LOCALAPPDATA%\\ValidadorFiscal\\snapshot.json, fora do repositorio (sao dados de producao).
 
 Uso (na pasta Rdmake):
@@ -47,7 +47,7 @@ ARQ_TRAVA = os.path.join(DADOS, 'carga.lock')
 ARQ_CONHECIMENTO = os.path.join(AQUI, '..', 'conhecimento', 'regras.json')
 ROTA_QUERY = 'api/framework/v1/genericQuery'
 ROTA_LIST = 'api/framework/v1/genericList'
-VERSAO = 1
+VERSAO = 2  # 2: codigo e loja como estao no banco. A planilha de correcao recusa cadastros da 1
 BRT = dt.timezone(dt.timedelta(hours=-3))
 
 
@@ -88,26 +88,28 @@ class Tabela:
         self.chave = chave
         self.tabela = tabela
         self.rotulo = rotulo
-        self.campos = campos  # [(campo, tipo)] tipo: C texto, N numero, D data aaaammdd
+        self.campos = campos  # [(campo, tipo)] tipo: C texto, K codigo (chave de registro), N numero, D data aaaammdd
         self.where = where
         self.opcional = opcional  # se a leitura falhar, a carga segue e a verificacao diz que nao leu
 
 
 def especificacoes(desde, desde_fin):
-    C, N, D = 'C', 'N', 'D'
+    C, N, D, K = 'C', 'N', 'D', 'K'
     return [
-        Tabela('SB1', 'SB1', 'Produtos', [('B1_COD', C), ('B1_DESC', C), ('B1_TIPO', C), ('B1_POSIPI', C),
-                                         ('B1_ORIGEM', C), ('B1_CODISS', C), ('B1_GRTRIB', C), ('B1_MSBLQL', C)]),
-        Tabela('SB5', 'SB5', 'Complemento do produto (NBS)', [('B5_COD', C), ('B5_NBS', C)], "B5_NBS<>' '"),
-        Tabela('SA1', 'SA1', 'Clientes', [('A1_FILIAL', C), ('A1_COD', C), ('A1_LOJA', C), ('A1_NOME', C), ('A1_PESSOA', C),
+        Tabela('SB1', 'SB1', 'Produtos', [('B1_COD', K), ('B1_DESC', C), ('B1_TIPO', C), ('B1_POSIPI', C),
+                                         ('B1_ORIGEM', C), ('B1_CODISS', C), ('B1_GRTRIB', C), ('B1_CODGTIN', C),
+                                         ('B1_TRIBMUN', C), ('B1_MSBLQL', C)]),
+        Tabela('SB5', 'SB5', 'Complemento do produto (NBS)', [('B5_COD', K), ('B5_NBS', C)], "B5_NBS<>' '"),
+        Tabela('SA1', 'SA1', 'Clientes', [('A1_FILIAL', C), ('A1_COD', K), ('A1_LOJA', K), ('A1_NOME', C), ('A1_PESSOA', C),
                                          ('A1_CGC', C), ('A1_EST', C), ('A1_COD_MUN', C), ('A1_CONTRIB', C),
                                          ('A1_INSCR', C), ('A1_TIPO', C), ('A1_SUFRAMA', C), ('A1_PAIS', C),
-                                         ('A1_CODPAIS', C), ('A1_TPESSOA', C), ('A1_MSBLQL', C)]),
-        Tabela('AI0', 'AI0', 'Complemento do cliente', [('AI0_CODCLI', C), ('AI0_LOJA', C), ('AI0_ENTGOV', C)]),
-        Tabela('SA2', 'SA2', 'Fornecedores', [('A2_FILIAL', C), ('A2_COD', C), ('A2_LOJA', C), ('A2_NOME', C), ('A2_TIPO', C),
+                                         ('A1_CODPAIS', C), ('A1_TPESSOA', C), ('A1_INSCRUR', C), ('A1_CALCSUF', C),
+                                         ('A1_MSBLQL', C)]),
+        Tabela('AI0', 'AI0', 'Complemento do cliente', [('AI0_CODCLI', K), ('AI0_LOJA', K), ('AI0_ENTGOV', C)]),
+        Tabela('SA2', 'SA2', 'Fornecedores', [('A2_FILIAL', C), ('A2_COD', K), ('A2_LOJA', K), ('A2_NOME', C), ('A2_TIPO', C),
                                              ('A2_CGC', C), ('A2_EST', C), ('A2_COD_MUN', C), ('A2_SIMPNAC', C),
                                              ('A2_CONTRIB', C), ('A2_INDRUR', C), ('A2_PAIS', C), ('A2_CODPAIS', C),
-                                             ('A2_MSBLQL', C)]),
+                                             ('A2_INSCR', C), ('A2_DEDBSPC', C), ('A2_MSBLQL', C)]),
         Tabela('CC2', 'CC2', 'Municípios', [('CC2_EST', C), ('CC2_CODMUN', C), ('CC2_MUN', C)]),
         Tabela('EL0', 'EL0', 'Tabela NBS', [('EL0_COD', C)]),
         Tabela('SYD', 'SYD', 'Tabela de NCM', [('YD_TEC', C), ('YD_ALADCBS', N), ('YD_ALADIBS', N), ('YD_ALRBCBS', N),
@@ -120,30 +122,33 @@ def especificacoes(desde, desde_fin):
                                     ('F4_CREDICM', C), ('F4_CREDIPI', C), ('F4_PISCOF', C), ('F4_PISCRED', C),
                                     ('F4_CSTPIS', C), ('F4_CSTCOF', C), ('F4_CTIPI', C), ('F4_MSBLQL', C)]),
         Tabela('SD2', 'SD2', 'Itens das notas de saída',
-               [('D2_FILIAL', C), ('D2_DOC', C), ('D2_SERIE', C), ('D2_ITEM', C), ('D2_COD', C), ('D2_CLIENTE', C),
-                ('D2_LOJA', C), ('D2_EMISSAO', D), ('D2_CF', C), ('D2_TES', C), ('D2_TOTAL', N), ('D2_VALICM', N),
-                ('D2_DIFAL', N), ('D2_VFCPDIF', N), ('D2_PEDIDO', C), ('D2_EST', C), ('D2_IDTRIB', C)],
+               [('D2_FILIAL', C), ('D2_DOC', C), ('D2_SERIE', C), ('D2_ITEM', C), ('D2_COD', K), ('D2_CLIENTE', K),
+                ('D2_LOJA', K), ('D2_EMISSAO', D), ('D2_CF', C), ('D2_TES', C), ('D2_TOTAL', N), ('D2_VALICM', N),
+                ('D2_DIFAL', N), ('D2_VFCPDIF', N), ('D2_PEDIDO', C), ('D2_EST', C), ('D2_IDTRIB', C),
+                ('D2_PICM', N), ('D2_BASEICM', N), ('D2_VALIPI', N)],
                "D2_EMISSAO>='%s' AND D2_TIPO='N'" % desde),
         Tabela('SD1', 'SD1', 'Itens das notas de entrada',
-               [('D1_FILIAL', C), ('D1_DOC', C), ('D1_SERIE', C), ('D1_ITEM', C), ('D1_FORNECE', C), ('D1_LOJA', C),
-                ('D1_COD', C), ('D1_TES', C), ('D1_CF', C), ('D1_TOTAL', N), ('D1_VALICM', N), ('D1_VALIPI', N),
-                ('D1_DTDIGIT', D), ('D1_IDTRIB', C)],
+               [('D1_FILIAL', C), ('D1_DOC', C), ('D1_SERIE', C), ('D1_ITEM', C), ('D1_FORNECE', K), ('D1_LOJA', K),
+                ('D1_COD', K), ('D1_TES', C), ('D1_CF', C), ('D1_TOTAL', N), ('D1_VALICM', N), ('D1_VALIPI', N),
+                ('D1_DTDIGIT', D), ('D1_IDTRIB', C), ('D1_CLASFIS', C), ('D1_BASIMP5', N), ('D1_VALIMP5', N),
+                ('D1_VALIMP6', N), ('D1_ALQIMP5', N), ('D1_ALQIMP6', N), ('D1_VALFRE', N), ('D1_SEGURO', N),
+                ('D1_DESPESA', N)],
                "D1_DTDIGIT>='%s' AND D1_TIPO='N'" % desde),
         Tabela('SF2', 'SF2', 'Notas de saída',
                [('F2_FILIAL', C), ('F2_DOC', C), ('F2_SERIE', C), ('F2_PREFIXO', C), ('F2_DUPL', C),
-                ('F2_CLIENTE', C), ('F2_LOJA', C), ('F2_EMISSAO', D), ('F2_VALFAT', N), ('F2_VALBRUT', N)],
+                ('F2_CLIENTE', K), ('F2_LOJA', K), ('F2_EMISSAO', D), ('F2_VALFAT', N), ('F2_VALBRUT', N)],
                "F2_EMISSAO>='%s' AND F2_TIPO='N'" % desde),
         Tabela('SF1', 'SF1', 'Notas de entrada',
                [('F1_FILIAL', C), ('F1_DOC', C), ('F1_SERIE', C), ('F1_PREFIXO', C), ('F1_DUPL', C),
-                ('F1_FORNECE', C), ('F1_LOJA', C), ('F1_DTDIGIT', D), ('F1_VALBRUT', N)],
+                ('F1_FORNECE', K), ('F1_LOJA', K), ('F1_DTDIGIT', D), ('F1_VALBRUT', N)],
                "F1_DTDIGIT>='%s' AND F1_TIPO='N'" % desde),
         Tabela('SE1', 'SE1', 'Títulos a receber',
                [('E1_FILIAL', C), ('E1_PREFIXO', C), ('E1_NUM', C), ('E1_PARCELA', C), ('E1_TIPO', C),
-                ('E1_CLIENTE', C), ('E1_LOJA', C), ('E1_VALOR', N)],
+                ('E1_CLIENTE', K), ('E1_LOJA', K), ('E1_VALOR', N)],
                "E1_EMISSAO>='%s'" % desde_fin),
         Tabela('SE2', 'SE2', 'Títulos a pagar',
                [('E2_FILIAL', C), ('E2_PREFIXO', C), ('E2_NUM', C), ('E2_PARCELA', C), ('E2_TIPO', C),
-                ('E2_FORNECE', C), ('E2_LOJA', C), ('E2_VALOR', N), ('E2_SALDO', N), ('E2_BAIXA', D),
+                ('E2_FORNECE', K), ('E2_LOJA', K), ('E2_VALOR', N), ('E2_SALDO', N), ('E2_BAIXA', D),
                 ('E2_EMISSAO', D), ('E2_VENCREA', D), ('E2_ORIGEM', C)],
                "E2_EMISSAO>='%s'" % desde_fin),
         Tabela('SF6', 'SF6', 'Guias de recolhimento (GNRE)',
@@ -160,7 +165,7 @@ def especificacoes(desde, desde_fin):
         Tabela('F22', 'F22', 'Perfis de participante (TODOS)', [('F22_CODIGO', C), ('F22_TPPART', C),
                                                                ('F22_CLIFOR', C)], "F22_CLIFOR LIKE 'TODOS%'"),
         Tabela('F23', 'F23', 'Perfis de operação (CFOP)', [('F23_CODIGO', C), ('F23_CFOP', C)]),
-        Tabela('F24', 'F24', 'Perfis de produto (TODOS)', [('F24_CODIGO', C), ('F24_CDPROD', C)],
+        Tabela('F24', 'F24', 'Perfis de produto (TODOS)', [('F24_CODIGO', C), ('F24_CDPROD', K)],
                "F24_CDPROD LIKE 'TODOS%'"),
         Tabela('CKB', 'CKB', 'Classificação tributária', [('CKB_CSTCCT', C), ('CKB_NOMECC', C), ('CKB_DTINI', D),
                                                             ('CKB_DTFIM', D)]),
@@ -200,6 +205,8 @@ def especificacoes_f2d(cod_cbs, cod_ibs, cod_todos):
 # Conversao de valores (a API e o banco devolvem formatos diferentes)
 # --------------------------------------------------------------------------------------------
 def conv(valor, tipo):
+    if tipo == 'K':  # chave de registro: so sai o preenchimento da direita. ' 012635' e '012635' sao dois produtos
+        return '' if valor is None else str(valor).rstrip(' ')
     if tipo == 'N':
         if valor in (None, ''):
             return 0.0
@@ -437,6 +444,9 @@ ORIGEM = {'0': '0 Nacional', '1': '1 Estrangeira, importação direta', '2': '2 
           '5': '5 Nacional, importado até 40%', '6': '6 Estrangeira direta, sem similar',
           '7': '7 Estrangeira interna, sem similar', '8': '8 Nacional, importado acima de 70%'}
 SIMNAO = {'1': 'Sim', '2': 'Não'}
+# A2_DEDBSPC: o que o Protheus tira da base do credito de PIS/COFINS na compra
+DEDBSPC = {'1': 'Legado (parâmetro)', '2': 'ICMS e IPI', '3': 'ICMS', '4': 'IPI', '5': 'Nenhum', '6': 'Soma IPI'}
+CALCSUF = {'S': 'Sim', 'N': 'Não', 'I': 'Só ICMS'}
 PROD_RURAL = {'0': 'Não', '1': 'Segurado especial', '2': 'Segurado especial (PAA)', '3': 'Entidade (PAA)'}
 STATUS_REGRA = {'1': 'Em teste', '2': 'Aprovada'}
 TRIB_NOME = {'CBSFED': 'CBS', 'IBSEST': 'IBS estadual', 'IBSMUN': 'IBS municipal'}
@@ -446,7 +456,6 @@ PARAM_REFORMA = ('MV_RTC55', 'MV_CSTGXML', 'MV_DESPICO', 'MV_2500240', 'MV_25002
 TAB_PERFIS = ('F20', 'F21', 'F23', 'F24', 'F25', 'F26', 'CIO', 'CKJ', 'CKK')
 NCM_SAUDE = ('9018', '9019', '9021', '9022', '8419', '9402')
 INSUMO = ('MP', 'ME', 'EM', 'PI')
-MERCADORIA = ('MP', 'PA', 'PI', 'MR', 'EM', 'ME')
 # Zona Franca de Manaus e Areas de Livre Comercio: (UF, codigo do municipio na CC2) -> nome
 # Lista da NT 2025.002-RTC v1.61, regra UB66a-20 (conhecimento/regras.json, zfm_alc_municipios_ibge)
 ZONA_FRANCA = {('AM', '02603'): 'Manaus', ('AM', '01902'): 'Itacoatiara',
@@ -480,6 +489,41 @@ def ncm_fmt(n):
 
 def sem_acento(s):
     return unicodedata.normalize('NFKD', s or '').encode('ascii', 'ignore').decode('ascii').upper()
+
+
+def codigo_tela(cod):
+    """Codigo como aparece na tela e na planilha: o espaco do comeco e o caractere que nao se ve viram palavra."""
+    if not cod:
+        return 'sem código'
+    livre = cod.lstrip(' ')
+    return '[espaço]' * (len(cod) - len(livre)) + ''.join(
+        '[invisível]' if c != ' ' and unicodedata.category(c)[0] in 'CZ' else c for c in livre)
+
+
+def cod_loja(cod, loja):
+    return '%s/%s' % (codigo_tela(cod), codigo_tela(loja) if loja else '')
+
+
+def problema_codigo(cod, loja=None, repetido=False):
+    """[('codigo', motivo)] quando o codigo digitado nao acha este registro, ou acha outro; [] quando esta certo.
+    Para o Protheus, ' 012635' e '012635' sao dois produtos; na tela e na nota os dois parecem o mesmo."""
+    for nome, v in (('código', cod), ('loja', loja)):
+        if v is None:
+            continue
+        if not v:
+            return [('codigo', 'sem %s' % nome)]
+        if v[0] == ' ':
+            return [('codigo', '%s com espaço no começo' % nome)]
+        if codigo_tela(v) != v:
+            return [('codigo', '%s com caractere invisível' % nome)]
+    return [('codigo', 'código repetido em outro registro')] if repetido else []
+
+
+def repetidos(chaves):
+    vistas, rep = set(), set()
+    for k in chaves:
+        (rep if k in vistas else vistas).add(k)
+    return rep
 
 
 def cpf_ok(d):
@@ -543,11 +587,27 @@ def fmt_doc(doc):
     return d or None
 
 
-def campo_cad(k, nome, serve, base, chave, falta, usados):
-    """Cartao da visao Cadastros: quanto do campo k falta na base."""
+def ie_vazia(ie):
+    return ie in ('', 'ISENTO')
+
+
+def gtin_ok(g):
+    """GTIN-8, 12, 13 ou 14 com o digito verificador da GS1 (modulo 10, pesos 3 e 1). Vazio e SEM GTIN valem."""
+    g = (g or '').strip().upper()
+    if not g or g == 'SEM GTIN':
+        return True
+    if not re.fullmatch(r'\d{8}|\d{12,14}', g):
+        return False
+    soma = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(g[:-1])))
+    return (10 - soma % 10) % 10 == int(g[-1])
+
+
+def campo_cad(k, nome, serve, base, chave, falta, usados, medida='preenchido'):
+    """Cartao da visao Cadastros: quanto do campo k falta na base.
+    medida: o que o percentual mede ('preenchido', 'válido', 'em ordem'); muda só o rótulo na tela."""
     falt = [r for r in base if any(x[0] == k for x in falta[chave(r)])]
     tot = len(base)
-    return {'k': k, 'nome': nome, 'serve': serve, 'base': tot, 'falta': len(falt),
+    return {'k': k, 'nome': nome, 'serve': serve, 'base': tot, 'falta': len(falt), 'medida': medida,
             'falta_uso': sum(1 for r in falt if chave(r) in usados), 'pct': pct(tot - len(falt), tot)}
 
 
@@ -555,6 +615,9 @@ def registro(cels, faltas, usado, valor=0.0, fil='', ch=None, v=None):
     r = {'c': cels, 'k': sorted({x[0] for x in faltas}), 'u': 1 if usado else 0, 'n': round(valor or 0, 2), 'f': fil}
     if ch is not None:  # chave no Protheus e valor bruto dos campos da planilha de correcao (correcao.CADASTROS)
         r['ch'], r['v'] = ch, v
+        fora = next((x[1] for x in faltas if x[0] == 'codigo'), None)
+        if fora:  # nao entra na planilha de correcao: a chave nao identifica o registro com seguranca
+            r['fora'] = fora
     return r
 
 
@@ -581,7 +644,7 @@ def ler_conhecimento():
             k = json.load(fh)
     except (OSError, ValueError) as e:
         raise ErroCarga('Base de conhecimento ilegível (%s): %s' % (ARQ_CONHECIMENTO, e))
-    for chave in ('aliquotas', 'cfop_sem_fornecimento', 'exterior'):
+    for chave in ('aliquotas', 'cfop_sem_fornecimento', 'exterior', 'ncm_x_descricao', 'ncm_zerado', 'tipo_x_cfop'):
         if chave not in k:
             raise ErroCarga('Base de conhecimento sem a chave "%s" (%s).' % (chave, ARQ_CONHECIMENTO))
     return k
@@ -595,11 +658,15 @@ def calcular(t, desde, agora):
 
     # ---------------- indices ----------------
     prod = {r['B1_COD']: r for r in t['SB1']}
+    rep_prod = repetidos(r['B1_COD'] for r in t['SB1'])
+    rep_cli = repetidos((r['A1_FILIAL'], r['A1_COD'], r['A1_LOJA']) for r in t['SA1'])
+    rep_forn = repetidos((r['A2_FILIAL'], r['A2_COD'], r['A2_LOJA']) for r in t['SA2'])
     ativos = [r for r in t['SB1'] if r['B1_MSBLQL'] != '1']
     com_nbs = {r['B5_COD'] for r in t['SB5'] if r['B5_NBS']}
     vend = defaultdict(float)
     for r in t['SD2']:
         vend[r['D2_COD']] += r['D2_TOTAL']
+    comprados = {r['D1_COD'] for r in t['SD1']}
     cli = {(r['A1_FILIAL'], r['A1_COD'], r['A1_LOJA']): r for r in t['SA1']}
     compra_cli = defaultdict(float)
     comprou_cli = set()
@@ -613,6 +680,45 @@ def calcular(t, desde, agora):
         compra_forn[(r['F1_FILIAL'], r['F1_FORNECE'], r['F1_LOJA'])] += r['F1_VALBRUT']
         vendeu_forn.add((r['F1_FILIAL'], r['F1_FORNECE'], r['F1_LOJA']))
     tes = {(r['F4_FILIAL'], r['F4_CODIGO']): r for r in t['SF4']}
+    forn_idx = {(r['A2_FILIAL'], r['A2_COD'], r['A2_LOJA']): r for r in t['SA2']}
+    forn_ex = {k for k, r in forn_idx.items() if r['A2_EST'] == 'EX'}
+
+    # Origem predominante (>= 80% dos itens) nas compras do ano de fornecedor do Brasil, ja traduzida para o que a
+    # Gnatus declara ao revender (conhecimento/regras.json, origem_mercadoria.revenda: 1 -> 2, 6 -> 7).
+    # Fora: CFOP x9xx (retorno, remessa, outras entradas), que nao e compra da mercadoria.
+    origem_revenda = conh.get('origem_mercadoria', {}).get('revenda') or {'1': '2', '6': '7'}
+    ori_cont = defaultdict(lambda: defaultdict(int))
+    for r in t['SD1']:
+        o = (r['D1_CLASFIS'] or '')[:1]
+        if o and o in '012345678' and r['D1_CF'][1:2] != '9' \
+                and (r['D1_FILIAL'], r['D1_FORNECE'], r['D1_LOJA']) not in forn_ex:
+            ori_cont[r['D1_COD']][origem_revenda.get(o, o)] += 1
+    orig_nf = {}  # produto -> (origem esperada, itens com ela, itens comprados)
+    for cod, cs in ori_cont.items():
+        tot = sum(cs.values())
+        o, n = max(cs.items(), key=lambda x: x[1])
+        if n >= 0.8 * tot:
+            orig_nf[cod] = (o, n, tot)
+
+    # Credito de PIS/COFINS com o ICMS na base (compra de fornecedor do Brasil). Base esperada = total + frete +
+    # seguro + despesas + IPI - ICMS destacado (Lei 14.592/2023, art. 6 e 7: o ICMS da compra nao da credito desde
+    # 01/05/2023; conhecimento/regras.json, pis_cofins). Importacao fica de fora: a base dela e outra.
+    cred_icms_forn = {}
+    for r in t['SD1']:
+        if r['D1_VALIMP5'] <= 0 or r['D1_VALICM'] <= 0:
+            continue
+        k = (r['D1_FILIAL'], r['D1_FORNECE'], r['D1_LOJA'])
+        if k in forn_ex:
+            continue
+        esperada = (r['D1_TOTAL'] + r['D1_VALFRE'] + r['D1_SEGURO'] + r['D1_DESPESA'] + r['D1_VALIPI']
+                    - r['D1_VALICM'])
+        if r['D1_BASIMP5'] > esperada + 0.05:
+            g = cred_icms_forn.setdefault(k, {'itens': 0, 'icms': 0.0, 'mais': 0.0, 'cred': 0.0, 'nfs': set()})
+            g['itens'] += 1
+            g['icms'] += r['D1_VALICM']
+            g['mais'] += r['D1_VALICM'] * (r['D1_ALQIMP5'] + r['D1_ALQIMP6']) / 100
+            g['cred'] += r['D1_VALIMP5'] + r['D1_VALIMP6']
+            g['nfs'].add(r['D1_DOC'] + r['D1_SERIE'])
 
     regras = [r for r in t['F2B']]
     r_ibscbs = [r for r in regras if r['F2B_TRIB'] in TRIB_NOME]
@@ -645,7 +751,7 @@ def calcular(t, desde, agora):
         for r in ativos:
             cod = r['B1_COD']
             if cod in vend and r['B1_POSIPI'].startswith(NCM_SAUDE) and cod not in reduzidos:
-                linhas.append(L('', [cod, r['B1_DESC'], ncm_fmt(r['B1_POSIPI']), 'Integral (000001)', vend[cod]],
+                linhas.append(L('', [codigo_tela(cod), r['B1_DESC'], ncm_fmt(r['B1_POSIPI']), 'Integral (000001)', vend[cod]],
                                 n=vend[cod]))
     linhas.sort(key=lambda x: -x['n'])
     vs.append(V('p1', 'prod', 'crit', 'Equipamento de saúde na tributação integral', ['produto', 'produtos'],
@@ -674,18 +780,48 @@ def calcular(t, desde, agora):
     def e_servico(r):
         return r['B1_TIPO'] == 'SV' or bool(r['B1_CODISS'])
 
+    zerado = conh['ncm_zerado']
+    cod_zerado = re.compile(zerado['codigos_permitidos'])
+
+    def ncm_zero_ok(r):
+        """NCM 00000000 so vale para item sem mercadoria (conhecimento/regras.json, ncm_zerado)."""
+        return r['B1_TIPO'].upper() in zerado['tipos_permitidos'] or bool(cod_zerado.fullmatch(r['B1_COD']))
+
+    # NCM x descricao (conhecimento/regras.json, ncm_x_descricao). E indicio, nao prova.
+    nd = conh['ncm_x_descricao']
+    peso_volume = re.compile(r'\d\s*(?:G|GR|GRS|ML|KG)\b')
+    posicoes = [(p['ncm'], p['mercadoria'], re.compile(r'\b(?:%s)' % '|'.join(re.escape(x) for x in p['palavras'])),
+                 p.get('aceita_peso_ou_volume')) for p in nd['posicoes']]
+    inicios = [(re.compile(r'(?:%s)\b' % '|'.join(re.escape(x) for x in i['palavras'])), i['mercadoria'], i['capitulos'])
+               for i in nd['inicio_da_descricao']]
+
+    def ncm_estranho(r):
+        """Por que o NCM chama a atencao, ou None."""
+        if r['B1_COD'] in nd['conferidos']:
+            return None
+        ncm, desc = r['B1_POSIPI'], sem_acento(r['B1_DESC'])
+        for inicio, mercadoria, palavras, peso in posicoes:
+            if ncm.startswith(inicio) and not palavras.search(desc) and not (peso and peso_volume.search(desc)):
+                return 'NCM é de %s' % mercadoria
+        for palavras, mercadoria, capitulos in inicios:
+            if palavras.match(desc) and ncm[:2] not in capitulos:
+                return 'NCM não é de %s' % mercadoria
+        return None
+
     def faltas_prod(r):
-        f = []
+        f = problema_codigo(r['B1_COD'], repetido=r['B1_COD'] in rep_prod)
         ncm = r['B1_POSIPI']
         if not ncm:
             f.append(('ncm', 'NCM vazio'))
         elif not re.fullmatch(r'\d{8}', ncm):
             f.append(('ncm', 'NCM fora do formato (%s)' % ncm))
         elif ncm == '00000000':
-            if r['B1_TIPO'] in MERCADORIA:
-                f.append(('ncm', 'NCM 00000000 em mercadoria'))
+            if not ncm_zero_ok(r):
+                f.append(('ncm', 'NCM 00000000, que só vale para serviço'))
         elif ncm not in syd:
             f.append(('ncm', 'NCM fora da tabela de NCM'))
+        elif r['B1_COD'] in estranho:
+            f.append(('ncm', estranho[r['B1_COD']]))
         if not r['B1_ORIGEM']:
             f.append(('origem', 'origem vazia'))
         if e_servico(r):
@@ -696,23 +832,42 @@ def calcular(t, desde, agora):
                 f.append(('nbs', 'NBS fora da tabela NBS'))
         if not r['B1_GRTRIB']:
             f.append(('grupo', 'grupo tributário vazio'))
+        if r['B1_TIPO'] == 'SV':
+            if not r['B1_CODISS']:
+                f.append(('codiss', 'serviço sem código de serviço (lista da LC 116)'))
+            if not r['B1_TRIBMUN']:
+                f.append(('tribmun', 'serviço sem código de tributação municipal'))
+        if not gtin_ok(r['B1_CODGTIN']):
+            f.append(('gtin', 'GTIN inválido (%s)' % r['B1_CODGTIN'].strip()))
+        o = orig_nf.get(r['B1_COD'])
+        if o and r['B1_ORIGEM'] and r['B1_ORIGEM'] != o[0]:
+            f.append(('origem', 'origem %s no cadastro e %s na nota do fornecedor' % (r['B1_ORIGEM'], o[0])))
         return f
 
+    estranho = {}
+    for r in ativos:
+        if r['B1_POSIPI'] in syd and r['B1_POSIPI'] != '00000000':
+            e = ncm_estranho(r)
+            if e:
+                estranho[r['B1_COD']] = e
     falta_p = {r['B1_COD']: faltas_prod(r) for r in ativos}
     linhas = []
     for r in ativos:
         f = falta_p[r['B1_COD']]
         if f:
             v = vend.get(r['B1_COD'])
-            linhas.append(L('', [r['B1_COD'], r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), juntar(f),
+            linhas.append(L('', [codigo_tela(r['B1_COD']), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), juntar(f),
                                  v if v else None], x=1 if r['B1_COD'] in vend else 0))
     linhas.sort(key=lambda x: (-x['x'], -(x['c'][4] or 0), x['c'][0]))
     vs.append(V('p6', 'prod', 'warn', 'Produto com cadastro incompleto', ['produto', 'produtos'],
                 ['Produto', 'Descrição', 'Tipo', 'O que falta', 'Vendas no ano'], ['t', 't', 't', 't', 'rs'], linhas,
                 'Produtos ativos com algum campo fiscal vazio ou inválido: NCM (vazio, fora do formato de 8 dígitos, '
-                '00000000 em matéria-prima, produto acabado, intermediário, revenda ou embalagem, ou fora da tabela '
-                'de NCM do Protheus), origem, NBS do serviço e grupo tributário. Cada linha junta tudo o que falta '
-                'no produto.',
+                '00000000 em item que não é serviço, fora da tabela de NCM do Protheus ou de outra '
+                'mercadoria), origem (vazia ou diferente da origem na nota do fornecedor nas compras do ano), NBS, '
+                'código de serviço e código de tributação municipal do serviço, grupo tributário e GTIN com dígito '
+                'errado. Também aponta o código vazio, com espaço no começo ou com caractere invisível, que faz o '
+                'Protheus tratar como dois produtos o que na tela parece um só. Cada linha junta tudo o que falta no '
+                'produto.',
                 'NCM, origem e NBS decidem a classificação do IBS e da CBS e vão em toda nota. O grupo tributário '
                 'liga o produto às exceções fiscais de ICMS e IPI.',
                 'Começar pelos vendidos no ano. Corrigir no cadastro do produto; o NBS fica no Complemento do '
@@ -720,11 +875,135 @@ def calcular(t, desde, agora):
                 'NCM do Protheus.', 'Cadastro de Produtos', sufixo=' de %s ativos' % mil(len(ativos)),
                 extras=[{'tipo': 'x', 'rotulo': 'vendidos em %d' % ano}], cadastro=True,
                 link=['cad', 'prod', 'Abrir em Cadastros'],
-                ok_texto='todo produto ativo tem NCM, origem, grupo tributário e, se for serviço, NBS.'))
+                ok_texto='todo produto ativo tem NCM, origem coerente com as compras, grupo tributário, GTIN válido '
+                         'e, se for serviço, NBS e códigos de serviço.'))
+
+    # p7: origem do cadastro x origem na nota do fornecedor (so produtos comprados no ano)
+    div = {cod for cod, f in falta_p.items() if any(x[0] == 'origem' and 'nota do fornecedor' in x[1] for x in f)}
+    nacional = ('0', '3', '4', '5', '8')
+    icms_mais = defaultdict(float)
+    for r in t['SD2']:
+        cod = r['D2_COD']
+        if cod in div and r['D2_PICM'] in (7, 12) and r['D2_VALICM'] > 0 and prod[cod]['B1_ORIGEM'] in nacional \
+                and orig_nf[cod][0] in ('2', '7'):
+            icms_mais[cod] += r['D2_BASEICM'] * (r['D2_PICM'] - 4) / 100
+    linhas = []
+    for cod in div:
+        r = prod[cod]
+        o, n, tot = orig_nf[cod]
+        linhas.append(L('', [codigo_tela(cod), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']),
+                             ORIGEM.get(r['B1_ORIGEM'], r['B1_ORIGEM']),
+                             '%s (%d de %d itens)' % (ORIGEM.get(o, o), n, tot), vend.get(cod) or None,
+                             icms_mais.get(cod) or None], n=vend.get(cod, 0), x=1 if cod in vend else 0))
+    linhas.sort(key=lambda x: (-x['n'], x['c'][0]))
+    n_orig4 = sum(1 for r in ativos if r['B1_ORIGEM'] == '4')
+    vs.append(V('p7', 'prod', 'warn', 'Origem do produto diferente da nota do fornecedor', ['produto', 'produtos'],
+                ['Produto', 'Descrição', 'Tipo', 'Origem no cadastro', 'Origem na nota do fornecedor',
+                 'Vendas no ano', 'ICMS a mais no ano'], ['t', 't', 't', 't', 't', 'rs', 'rs'], linhas,
+                'Produtos ativos comprados no ano de fornecedor do Brasil em que a origem do cadastro não bate com a '
+                'origem da nota do fornecedor (quando pelo menos 80% dos itens comprados trazem a mesma origem). '
+                'Importação direta do fornecedor (1 e 6) conta como estrangeira adquirida no mercado interno (2 e 7), '
+                'que é o que a Gnatus declara ao revender. Retornos e outras entradas (CFOP x9xx) ficam de fora.',
+                'A origem vai na CST de toda nota. Importado vendido como nacional sai com ICMS interestadual de 7%% '
+                'ou 12%% em vez de 4%% (a última coluna estima a diferença em %d) e informa ao cliente uma origem '
+                'que não é a dele. A origem 4 (processo produtivo básico) só vale para quem tem habilitação em PPB: '
+                'hoje %s produtos ativos a usam, quase todos de revenda com NCM 9018.49.99, e só os comprados no '
+                'ano puderam ser comparados.' % (ano, mil(n_orig4)),
+                'Conferir a origem na nota do fornecedor e corrigir o Cadastro de Produtos, ou pedir ao '
+                'fornecedor que corrija a nota dele. O Fiscal decide a origem 4: se a Gnatus ou o fabricante não tem '
+                'PPB, trocar por 0, 3, 5 ou 8 conforme o conteúdo importado.',
+                'Cadastro de Produtos', sufixo=' comprados em %d' % ano, valor=True, valor_prefixo='vendas',
+                extras=[{'tipo': 'x', 'rotulo': 'vendidos em %d' % ano}], cadastro=True,
+                link=['cad', 'prod', 'Abrir em Cadastros', 'campo:origem'],
+                ok_texto='a origem de todo produto comprado no ano bate com a nota do fornecedor.'))
+
+    # p8: NCM de outra mercadoria (indicio pela descricao)
+    linhas = []
+    for r in ativos:
+        cod = r['B1_COD']
+        if cod in estranho:
+            nota = ' e '.join(x for x, tem in (('vendido', cod in vend), ('comprado', cod in comprados)) if tem)
+            linhas.append(L('', [codigo_tela(cod), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']),
+                                 ncm_fmt(r['B1_POSIPI']), estranho[cod], nota or 'não'],
+                            x=1 if nota else 0))
+    linhas.sort(key=lambda x: (not x['c'][5].startswith('vendido'), -x['x'], x['c'][3], x['c'][0]))
+    vs.append(V('p8', 'prod', 'warn', 'NCM que não combina com a descrição', ['produto', 'produtos'],
+                ['Produto', 'Descrição', 'Tipo', 'NCM no cadastro', 'Por que não combina', 'Nota no ano'], ['t'] * 6,
+                linhas,
+                'Produtos ativos em que o NCM existe, mas é de outra mercadoria: por exemplo, resistor e placa com NCM '
+                'de óleo lubrificante ou de cimento dentário. A verificação compara a descrição com %d grupos de NCM '
+                'em que já apareceu erro na Gnatus. É um indício: quem não está na lista não está provado certo.'
+                % (len(posicoes) + len(inicios)),
+                'O NCM decide a classificação do IBS e da CBS, o IPI, o imposto de importação e as reduções, e vai na '
+                'nota e no SPED. Como o código existe na tabela, a SEFAZ autoriza a nota e o erro só aparece numa '
+                'fiscalização.',
+                'Começar pelos que tiveram nota no ano. Corrigir no Cadastro de Produtos. '
+                'Se o NCM estiver certo apesar do aviso, avisar a TI, que põe o produto na lista de conferidos.',
+                'Cadastro de Produtos', sufixo=' de %s ativos' % mil(len(ativos)),
+                extras=[{'tipo': 'x', 'rotulo': 'com nota em %d' % ano}], cadastro=True,
+                link=['cad', 'prod', 'Abrir em Cadastros', 'campo:ncm'],
+                ok_texto='nenhum produto ativo tem NCM de outra mercadoria nos grupos comparados.'))
+
+    # p9: tipo do cadastro x CFOP das notas do ano (conhecimento/regras.json, tipo_x_cfop)
+    tc = conh['tipo_x_cfop']
+    contra = {}  # (movimento, final do CFOP, tipo do produto) -> numero da contradicao
+    for i, c in enumerate(tc['contradicoes']):
+        for final in tc['cfop_finais'][c['cfop']]:
+            for tipo in c['tipos']:
+                contra[(c['movimento'], final, tipo)] = i
+    importados = {r['D1_COD'] for r in t['SD1'] if r['D1_CF'].startswith('3')}
+    grupos, ipi_producao, ipi_importado = {}, 0.0, 0.0
+    for mov, tab, px in (('venda', 'SD2', 'D2'), ('compra', 'SD1', 'D1')):
+        for r in t[tab]:
+            p = prod.get(r[px + '_COD'])
+            i = contra.get((mov, r[px + '_CF'][1:], p['B1_TIPO'].upper())) if p else None
+            if i is None or p['B1_COD'] in tc['conferidos']:
+                continue
+            g = grupos.setdefault((r[px + '_FILIAL'], r[px + '_COD']),
+                                  {'venda': 0.0, 'compra': 0.0, 'ipi': 0.0, 'tes': defaultdict(set)})
+            g[mov] += r[px + '_TOTAL']
+            g['tes'][i].add(r[px + '_TES'])
+            if mov == 'venda':
+                g['ipi'] += r['D2_VALIPI']
+                if tc['contradicoes'][i]['cfop'] == 'venda_producao':
+                    ipi_producao += r['D2_VALIPI']
+                    if p['B1_ORIGEM'] in ('1', '6') or p['B1_COD'] in importados:
+                        ipi_importado += r['D2_VALIPI']
+    linhas = []
+    for (fil, cod), g in grupos.items():
+        r = prod[cod]
+        linhas.append(L(fil, [codigo_tela(cod), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'].upper(), r['B1_TIPO']),
+                              '; '.join('%s (TES %s)' % (tc['contradicoes'][i]['texto'], ', '.join(sorted(g['tes'][i])))
+                                        for i in sorted(g['tes'])),
+                              g['venda'] or None, g['ipi'] or None, g['compra'] or None,
+                              ORIGEM.get(r['B1_ORIGEM'], r['B1_ORIGEM'] or 'vazia')], n=g['venda'],
+                        x=1 if g['ipi'] else 0))
+    linhas.sort(key=lambda x: (-x['n'], -(x['c'][6] or 0), x['c'][0]))
+    vs.append(V('p9', 'prod', 'warn', 'Tipo do produto em contradição com o CFOP', ['produto', 'produtos'],
+                ['Produto', 'Descrição', 'Tipo no cadastro', 'O que as notas dizem', 'Vendas nesse CFOP',
+                 'IPI dessas vendas', 'Compras nesse CFOP', 'Origem'], ['t', 't', 't', 't', 'rs', 'rs', 'rs', 't'], linhas,
+                'Compara o tipo do cadastro com o CFOP das notas de %d. Aponta produto de revenda vendido como '
+                'produção própria, produto acabado vendido ou comprado como revenda, item de revenda comprado para '
+                'industrialização, matéria-prima comprada para revenda, para uso e consumo ou para o ativo '
+                'imobilizado, e casos parecidos. Cada linha junta as contradições de um produto na filial, com as '
+                'TES usadas.' % ano,
+                'Em geral, um dos dois está errado: o tipo ou a TES. O tipo decide o bloco K e o inventário do SPED; a '
+                'TES decide o CFOP e o IPI. As vendas com CFOP de produção própria apontadas aqui destacaram R$ %s de '
+                'IPI em %d, sendo R$ %s em produto importado pela Gnatus. Até 31/12/2026, quem importa destaca o IPI '
+                'também na revenda: trocar a TES não pode tirar esse imposto da nota.'
+                % (mil(round(ipi_producao)), ano, mil(round(ipi_importado))),
+                'O Fiscal decide produto a produto se a Gnatus fabrica ou só revende. Se fabrica, corrigir o tipo no '
+                'Cadastro de Produtos. Se só revende, corrigir a TES da venda ou '
+                'da compra; em produto importado pela Gnatus, a TES de revenda usada em 2026 tem de destacar IPI. Se '
+                'os dois estão certos (item usado na produção e também vendido), avisar a TI, que põe o produto na '
+                'lista de conferidos.',
+                'Cadastro de Produtos e Cadastro de TES', sufixo=' com nota em %d' % ano, valor=True,
+                valor_prefixo='vendas', extras=[{'tipo': 'x', 'rotulo': 'com IPI destacado na venda'}],
+                ok_texto='o tipo de todo produto com nota no ano bate com o CFOP.'))
 
     # p2: servico sem NBS
     serv = [r for r in ativos if r['B1_TIPO'] == 'SV' or r['B1_CODISS']]
-    linhas = [L('', [r['B1_COD'], r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazio',
+    linhas = [L('', [codigo_tela(r['B1_COD']), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazio',
                      r['B1_CODISS'] or '-'], x=1 if r['B1_COD'] in vend else 0)
               for r in serv if r['B1_COD'] not in com_nbs]
     linhas.sort(key=lambda x: (-x['x'], x['c'][0]))
@@ -740,9 +1019,9 @@ def calcular(t, desde, agora):
                 ok_texto='todo serviço ativo tem o NBS preenchido.'))
 
     # p3: mercadoria com NCM 00000000 vendida
-    linhas = [L('', [r['B1_COD'], r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), '0000.00.00',
+    linhas = [L('', [codigo_tela(r['B1_COD']), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), '0000.00.00',
                      vend[r['B1_COD']]], n=0)
-              for r in ativos if r['B1_TIPO'] != 'SV' and r['B1_POSIPI'] == '00000000' and r['B1_COD'] in vend]
+              for r in ativos if r['B1_POSIPI'] == '00000000' and r['B1_COD'] in vend and not ncm_zero_ok(r)]
     vs.append(V('p3', 'prod', 'warn', 'Mercadoria com NCM 00000000', ['item', 'itens'],
                 ['Produto', 'Descrição', 'Tipo', 'NCM hoje', 'Vendas no ano'], ['t', 't', 't', 't', 'rs'], linhas,
                 'Matéria-prima e revenda vendidas em %d com NCM 00000000, que só serve para serviço.' % ano,
@@ -753,7 +1032,7 @@ def calcular(t, desde, agora):
                 ok_texto='nenhuma mercadoria vendida no ano tem NCM 00000000.'))
 
     # p4: produto ativo sem NCM
-    linhas = [L('', [r['B1_COD'], r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazio',
+    linhas = [L('', [codigo_tela(r['B1_COD']), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazio',
                      'sim' if r['B1_COD'] in vend else 'não'], x=1 if r['B1_COD'] in vend else 0)
               for r in ativos if not r['B1_POSIPI']]
     linhas.sort(key=lambda x: (-x['x'], x['c'][0]))
@@ -765,7 +1044,7 @@ def calcular(t, desde, agora):
                 ok_texto='todo produto ativo tem NCM.'))
 
     # p5: origem
-    linhas = [L('', [r['B1_COD'], r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazia',
+    linhas = [L('', [codigo_tela(r['B1_COD']), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']), 'vazia',
                      'sim' if r['B1_COD'] in vend else 'não']) for r in ativos if not r['B1_ORIGEM']]
     vs.append(V('p5', 'prod', 'warn', 'Origem do produto preenchida', ['produto sem origem', 'produtos sem origem'],
                 ['Produto', 'Descrição', 'Tipo', 'Origem hoje', 'Vendido no ano'], ['t'] * 5, linhas,
@@ -776,24 +1055,35 @@ def calcular(t, desde, agora):
 
     # visao Cadastros: produtos
     serv_ativos = [r for r in ativos if e_servico(r)]
+    sv_ativos = [r for r in ativos if r['B1_TIPO'] == 'SV']
     grupos_sf7 = sorted({r['F7_GRTRIB'] for r in t['SF7'] if r['F7_GRTRIB']})
     ch_p = lambda r: r['B1_COD']  # noqa: E731
     cad = {'prod': {
         'titulo': 'Produtos', 'unidade': ['produto', 'produtos'], 'rotina': 'Cadastro de Produtos',
         'escopo': 'Produtos ativos, com os campos que pesam no IBS e na CBS.',
         'rotulos': {'incompletos': 'Com cadastro incompleto', 'uso': 'Só os vendidos em %d' % ano,
-                    'uso_curto': 'vendidos em %d' % ano},
-        'colunas': ['Produto', 'Descrição', 'Tipo', 'NCM', 'Origem', 'NBS', 'Grupo tributário', 'O que falta',
-                    'Vendas no ano'],
-        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 'rs'],
+                    'uso_curto': 'vendidos em %d' % ano, 'uso_um': 'vendido em %d' % ano},
+        'colunas': ['Produto', 'Descrição', 'Tipo', 'NCM', 'Origem', 'NBS', 'Grupo tributário', 'Serviço (ISS)',
+                    'GTIN', 'O que falta', 'Vendas no ano'],
+        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 't', 't', 'rs'],
         'campos': [
             campo_cad('ncm', 'NCM', 'Classificação Tributária e reduções do IBS e da CBS; vai em toda nota de '
-                      'mercadoria.', ativos, ch_p, falta_p, vend),
-            campo_cad('origem', 'Origem', 'Entra no perfil de produto e na CST.', ativos, ch_p, falta_p, vend),
+                      'mercadoria. Conta o vazio, o zerado, o que não existe na tabela e o que é de outra '
+                      'mercadoria.', ativos, ch_p, falta_p, vend, medida='em ordem'),
+            campo_cad('origem', 'Origem', 'Entra no perfil de produto e na CST. Nos produtos comprados no ano, '
+                      'conferida com a origem da nota do fornecedor.', ativos, ch_p, falta_p, vend, medida='em ordem'),
             campo_cad('nbs', 'NBS dos serviços', 'Classifica o serviço no IBS, na CBS e na NFS-e nacional. Conta só '
                       'os %s serviços ativos.' % mil(len(serv_ativos)), serv_ativos, ch_p, falta_p, vend),
             campo_cad('grupo', 'Grupo tributário', 'Liga o produto às exceções fiscais de ICMS e IPI (grupos %s). '
                       'Não muda o IBS e a CBS.' % (', '.join(grupos_sf7) or '-'), ativos, ch_p, falta_p, vend),
+            campo_cad('codiss', 'Código de serviço (ISS)', 'Item da lista de serviços (LC 116) que vai na NFS-e e '
+                      'na correlação com o NBS; o ISS segue até 2032. Conta só os %s produtos do tipo serviço.'
+                      % mil(len(sv_ativos)), sv_ativos, ch_p, falta_p, vend),
+            campo_cad('tribmun', 'Código de tributação municipal', 'Código do serviço na lista do município, pedido '
+                      'pela NFS-e Nacional (confirmar com o Fiscal se Barretos exige). Conta só os produtos do tipo '
+                      'serviço.', sv_ativos, ch_p, falta_p, vend),
+            campo_cad('gtin', 'GTIN', 'Código de barras GS1 que vai na NF-e; dígito errado é rejeição da nota. Vazio '
+                      'vale (a nota sai com SEM GTIN).', ativos, ch_p, falta_p, vend, medida='válido'),
         ],
         'registros': []}}
     for r in ativos:
@@ -801,12 +1091,15 @@ def calcular(t, desde, agora):
         f = falta_p[cod]
         nbs = nbs_prod.get(cod)
         cad['prod']['registros'].append(registro(
-            [cod, r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']),
+            [codigo_tela(cod), r['B1_DESC'], TIPO_PROD.get(r['B1_TIPO'], r['B1_TIPO']),
              ncm_fmt(r['B1_POSIPI']) if r['B1_POSIPI'] else 'vazio',
              ORIGEM.get(r['B1_ORIGEM'], r['B1_ORIGEM'] or 'vazia'),
-             (nbs or 'vazio') if e_servico(r) else None, r['B1_GRTRIB'] or 'vazio', juntar(f) or 'completo',
+             (nbs or 'vazio') if e_servico(r) else None, r['B1_GRTRIB'] or 'vazio',
+             ('%s / %s' % (r['B1_CODISS'] or 'vazio', r['B1_TRIBMUN'] or 'vazio')) if r['B1_TIPO'] == 'SV' else None,
+             r['B1_CODGTIN'].strip() or None, juntar(f) or 'completo',
              vend.get(cod) or None], f, cod in vend, vend.get(cod, 0),
-            ch=['', cod, ''], v=[r['B1_POSIPI'], r['B1_ORIGEM'], r['B1_GRTRIB']]))
+            ch=['', cod, ''], v=[r['B1_POSIPI'], r['B1_ORIGEM'], r['B1_GRTRIB'], r['B1_CODISS'], r['B1_TRIBMUN'],
+                                 r['B1_CODGTIN'].strip()]))
 
     # ================= FORNECEDORES =================
     nac_forn = [r for r in forn if r['A2_EST'] != 'EX']
@@ -814,7 +1107,7 @@ def calcular(t, desde, agora):
     def linha_forn(r, campo_txt):
         k = (r['A2_FILIAL'], r['A2_COD'], r['A2_LOJA'])
         c = compra_forn.get(k)
-        return L(k[0], ['%s/%s' % k[1:], r['A2_NOME'], r['A2_EST'], campo_txt, c if c else None],
+        return L(k[0], [cod_loja(*k[1:]), r['A2_NOME'], r['A2_EST'], campo_txt, c if c else None],
                  x=1 if k in vendeu_forn else 0)
 
     def ordena_valor(ls):
@@ -841,20 +1134,27 @@ def calcular(t, desde, agora):
         return '%s/%s' % (nome, uf) if nome else '%s/%s (fora da tabela)' % (cod, uf)
 
     def faltas_forn(r):
+        chave = (r['A2_FILIAL'], r['A2_COD'], r['A2_LOJA'])
+        cod = problema_codigo(r['A2_COD'], r['A2_LOJA'], chave in rep_forn)
         if r['A2_EST'] == 'EX':
-            f = []
+            f = cod
             if not r['A2_PAIS']:
                 f.append(('pais', 'país vazio'))
             if not r['A2_CODPAIS']:
                 f.append(('pais', 'país do Banco Central vazio'))
             return f
-        f = falta_doc(r['A2_CGC'], r['A2_TIPO']) + falta_municipio(r['A2_EST'], r['A2_COD_MUN'])
+        f = cod + falta_doc(r['A2_CGC'], r['A2_TIPO']) + falta_municipio(r['A2_EST'], r['A2_COD_MUN'])
         if not r['A2_SIMPNAC']:
             f.append(('simples', 'Simples não informado'))
         if not r['A2_CONTRIB']:
             f.append(('contrib', 'contribuinte não informado'))
         if r['A2_TIPO'] == 'F' and not r['A2_INDRUR']:
             f.append(('rural', 'produtor rural não informado'))
+        if r['A2_CONTRIB'] == '1' and ie_vazia(r['A2_INSCR']):
+            f.append(('ie', 'contribuinte sem inscrição estadual'))
+        if chave in cred_icms_forn:
+            f.append(('dedpis', 'crédito de PIS/COFINS com o ICMS na base (dedução: %s)'
+                      % DEDBSPC.get(r['A2_DEDBSPC'], r['A2_DEDBSPC'] or 'vazia')))
         return f
 
     ch_f = lambda r: (r['A2_FILIAL'], r['A2_COD'], r['A2_LOJA'])  # noqa: E731
@@ -865,8 +1165,9 @@ def calcular(t, desde, agora):
                 ['Fornecedor', 'Nome', 'UF', 'O que falta', 'Compras no ano'], ['t', 't', 't', 't', 'rs'], linhas,
                 'Fornecedores ativos com algum campo fiscal vazio ou inválido. No Brasil: CNPJ ou CPF (vazio, com '
                 'dígito errado ou trocado entre pessoa física e jurídica), município (vazio ou fora da tabela de '
-                'municípios), optante do Simples, contribuinte do ICMS e, na pessoa física, o indicador de produtor '
-                'rural. No exterior: o país e o país do Banco Central. O CNPJ alfanumérico já é aceito.',
+                'municípios), optante do Simples, contribuinte do ICMS, inscrição estadual do contribuinte, na pessoa '
+                'física o indicador de produtor rural e, em quem vendeu no ano, a dedução do ICMS na base do crédito '
+                'de PIS/COFINS. No exterior: o país e o país do Banco Central. O CNPJ alfanumérico já é aceito.',
                 'Esses campos decidem o crédito de IBS e CBS na compra, a TES de entrada e a escrituração. O Simples '
                 'e o produtor rural mudam o crédito a partir de %d.' % (ano + 1),
                 'Começar pelos que venderam no ano, do maior volume para o menor. Simples no portal do Simples '
@@ -936,15 +1237,16 @@ def calcular(t, desde, agora):
 
     # visao Cadastros: fornecedores
     pf_forn = [r for r in nac_forn if r['A2_TIPO'] == 'F']
+    contrib_forn = [r for r in nac_forn if r['A2_CONTRIB'] == '1']
     ex_forn = [r for r in forn if r['A2_EST'] == 'EX']
     cad['forn'] = {
         'titulo': 'Fornecedores', 'unidade': ['fornecedor', 'fornecedores'], 'rotina': 'Cadastro de Fornecedores',
         'escopo': 'Fornecedores ativos, com os campos que pesam no IBS e na CBS.',
         'rotulos': {'incompletos': 'Com cadastro incompleto', 'uso': 'Só os que venderam em %d' % ano,
-                    'uso_curto': 'venderam em %d' % ano},
+                    'uso_curto': 'venderam em %d' % ano, 'uso_um': 'vendeu em %d' % ano},
         'colunas': ['Filial', 'Fornecedor', 'Nome', 'CNPJ ou CPF', 'Município', 'Simples', 'Contribuinte', 'Produtor rural',
-                    'O que falta', 'Compras no ano'],
-        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 't', 'rs'],
+                    'Inscrição estadual', 'Ded. ICMS no PIS/COFINS', 'O que falta', 'Compras no ano'],
+        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 't', 't', 't', 'rs'],
         'campos': [
             campo_cad('doc', 'CNPJ ou CPF', 'Identifica o fornecedor na nota e no crédito. Conta só os do Brasil.',
                       nac_forn, ch_f, falta_f, vendeu_forn),
@@ -956,6 +1258,11 @@ def calcular(t, desde, agora):
                       ch_f, falta_f, vendeu_forn),
             campo_cad('rural', 'Produtor rural', 'Compra de produtor rural não contribuinte dá crédito presumido de '
                       'IBS e CBS. Conta só pessoa física.', pf_forn, ch_f, falta_f, vendeu_forn),
+            campo_cad('ie', 'Inscrição estadual', 'Contribuinte do ICMS precisa da inscrição; sem ela o crédito de ICMS '
+                      'da compra fica em risco. Conta só os contribuintes.', contrib_forn, ch_f, falta_f, vendeu_forn),
+            campo_cad('dedpis', 'Dedução do ICMS no crédito de PIS/COFINS', 'Com "Nenhum", o crédito de PIS/COFINS da '
+                      'compra inclui o ICMS, vedado desde 05/2023 (Lei 14.592). Conta só quem vendeu no ano com o ICMS '
+                      'na base.', nac_forn, ch_f, falta_f, vendeu_forn, medida='em ordem'),
             campo_cad('pais', 'País (exterior)', 'O país e o país do Banco Central vão na nota de importação.',
                       ex_forn, ch_f, falta_f, vendeu_forn),
         ],
@@ -969,12 +1276,14 @@ def calcular(t, desde, agora):
         if not ex:
             rural = PROD_RURAL.get(r['A2_INDRUR'], r['A2_INDRUR']) or ('vazio' if r['A2_TIPO'] == 'F' else None)
         cad['forn']['registros'].append(registro(
-            [k[0], '%s/%s' % k[1:], r['A2_NOME'], None if ex else (fmt_doc(r['A2_CGC']) or 'vazio'),
+            [k[0], cod_loja(*k[1:]), r['A2_NOME'], None if ex else (fmt_doc(r['A2_CGC']) or 'vazio'),
              ('Exterior, país %s' % (r['A2_PAIS'] or 'vazio')) if ex else municipio(r['A2_EST'], r['A2_COD_MUN']),
              None if ex else SIMNAO.get(r['A2_SIMPNAC'], r['A2_SIMPNAC'] or 'vazio'),
              None if ex else SIMNAO.get(r['A2_CONTRIB'], r['A2_CONTRIB'] or 'vazio'), rural,
+             None if ex else (r['A2_INSCR'] or ('vazia' if r['A2_CONTRIB'] == '1' else None)),
+             None if ex else DEDBSPC.get(r['A2_DEDBSPC'], r['A2_DEDBSPC'] or 'vazia'),
              juntar(f) or 'completo', c or None], f, k in vendeu_forn, c or 0, k[0],
-            ch=list(k), v=[r['A2_SIMPNAC'], r['A2_CONTRIB'], r['A2_INDRUR']]))
+            ch=list(k), v=[r['A2_SIMPNAC'], r['A2_CONTRIB'], r['A2_INDRUR'], r['A2_INSCR'], r['A2_DEDBSPC']]))
 
     # ================= CLIENTES =================
     cli_ativos = [r for r in t['SA1'] if r['A1_MSBLQL'] != '1']
@@ -982,11 +1291,8 @@ def calcular(t, desde, agora):
     def linha_cli(r, campo_txt):
         k = (r['A1_FILIAL'], r['A1_COD'], r['A1_LOJA'])
         c = compra_cli.get(k)
-        return L(k[0], ['%s/%s' % k[1:], r['A1_NOME'], r['A1_EST'], campo_txt, c if c else None],
+        return L(k[0], [cod_loja(*k[1:]), r['A1_NOME'], r['A1_EST'], campo_txt, c if c else None],
                  x=1 if k in comprou_cli else 0)
-
-    def ie_vazia(ie):
-        return ie in ('', 'ISENTO')
 
     ch_c = lambda r: (r['A1_FILIAL'], r['A1_COD'], r['A1_LOJA'])  # noqa: E731
     ente_cl = {(r['AI0_CODCLI'], r['AI0_LOJA']): r['AI0_ENTGOV'] for r in t['AI0']}  # AI0 compartilhada
@@ -996,15 +1302,18 @@ def calcular(t, desde, agora):
     zfm = {ch_c(r) for r in cli_ativos if r['A1_PESSOA'] == 'J' and (r['A1_EST'], r['A1_COD_MUN']) in ZONA_FRANCA}
 
     def faltas_cli(r):
+        cod = problema_codigo(r['A1_COD'], r['A1_LOJA'], ch_c(r) in rep_cli)
         if r['A1_EST'] == 'EX':
-            f = []
+            f = cod
             if not r['A1_PAIS']:
                 f.append(('pais', 'país vazio'))
             if not r['A1_CODPAIS']:
                 f.append(('pais', 'país do Banco Central vazio'))
+            if r['A1_TIPO'] != 'X':
+                f.append(('tipo', 'cliente do exterior sem o tipo Exportação'))
             return f
         k = ch_c(r)
-        f = falta_doc(r['A1_CGC'], r['A1_PESSOA']) + falta_municipio(r['A1_EST'], r['A1_COD_MUN'])
+        f = cod + falta_doc(r['A1_CGC'], r['A1_PESSOA']) + falta_municipio(r['A1_EST'], r['A1_COD_MUN'])
         if not r['A1_CONTRIB']:
             f.append(('contrib', 'contribuinte em branco'))
         elif r['A1_CONTRIB'] == '1' and ie_vazia(r['A1_INSCR']):
@@ -1013,6 +1322,15 @@ def calcular(t, desde, agora):
             f.append(('suframa', 'Suframa vazia (Zona Franca)'))
         if k in orgao and not ente.get(k):
             f.append(('ente', 'ente governamental vazio'))
+        if r['A1_TIPO'] == 'R' and r['A1_CONTRIB'] == '2':
+            f.append(('tipo', 'revenda marcada como não contribuinte'))
+        if r['A1_TIPO'] == 'L' and ie_vazia(r['A1_INSCR']) and not r['A1_INSCRUR']:
+            f.append(('tipo', 'produtor rural sem inscrição estadual nem rural'))
+        if r['A1_SUFRAMA']:
+            if k not in zfm:
+                f.append(('suframa', 'Suframa preenchida fora da Zona Franca e das Áreas de Livre Comércio'))
+            if not r['A1_CALCSUF']:
+                f.append(('suframa', 'Suframa sem a forma de cálculo do desconto'))
         return f
 
     falta_c = {ch_c(r): faltas_cli(r) for r in cli_ativos}
@@ -1022,9 +1340,11 @@ def calcular(t, desde, agora):
                 ['Cliente', 'Nome', 'UF', 'O que falta', 'Compras no ano'], ['t', 't', 't', 't', 'rs'], linhas,
                 'Clientes ativos com algum campo fiscal vazio ou inválido. No Brasil: CNPJ ou CPF (vazio, com dígito '
                 'errado ou trocado entre pessoa física e jurídica), município (vazio ou fora da tabela de '
-                'municípios), contribuinte do ICMS, inscrição estadual do contribuinte, Suframa da pessoa jurídica '
-                'na Zona Franca e nas Áreas de Livre Comércio e ente governamental do órgão público. No exterior: o '
-                'país e o país do Banco Central. O CNPJ alfanumérico já é aceito.',
+                'municípios), contribuinte do ICMS, inscrição estadual do contribuinte, tipo do cliente (revenda '
+                'não contribuinte, produtor rural sem inscrição), Suframa da pessoa jurídica na Zona Franca e nas '
+                'Áreas de Livre Comércio (ou preenchida fora delas, ou sem a forma de cálculo do desconto) e ente '
+                'governamental do órgão público. No exterior: o país, o país do Banco Central e o tipo Exportação. '
+                'O CNPJ alfanumérico já é aceito.',
                 'O IBS municipal vai para o município de destino; contribuinte, Suframa e ente governamental mudam o '
                 'imposto da nota; o documento e o país identificam o destinatário.',
                 'Começar pelos que compraram no ano, do maior volume para o menor. Bloquear quem não compra mais em '
@@ -1063,7 +1383,7 @@ def calcular(t, desde, agora):
         p['difal'] += e['difal']
         p['nfs'] += 1
         por_fin[TIPO_CLI.get(c['A1_TIPO'], c['A1_TIPO'])] += e['difal']
-    linhas = [L(fil, ['%s/%s' % (cod, loja), p['cli']['A1_NOME'], p['cli']['A1_EST'],
+    linhas = [L(fil, [cod_loja(cod, loja), p['cli']['A1_NOME'], p['cli']['A1_EST'],
                       TIPO_CLI.get(p['cli']['A1_TIPO'], p['cli']['A1_TIPO']), p['difal']], n=p['difal'])
               for (fil, cod, loja), p in por_cli.items()]
     linhas.sort(key=lambda x: -x['n'])
@@ -1106,7 +1426,7 @@ def calcular(t, desde, agora):
         k = ch_c(r)
         if k in zfm and not r['A1_SUFRAMA']:
             c = compra_cli.get(k)
-            linhas.append(L(k[0], ['%s/%s' % k[1:], r['A1_NOME'], '%s/%s' % (ZONA_FRANCA[(r['A1_EST'], r['A1_COD_MUN'])],
+            linhas.append(L(k[0], [cod_loja(*k[1:]), r['A1_NOME'], '%s/%s' % (ZONA_FRANCA[(r['A1_EST'], r['A1_COD_MUN'])],
                                                                     r['A1_EST']), 'vazia', c if c else None],
                             n=c or 0, x=1 if k in comprou_cli else 0))
     linhas.sort(key=lambda x: (-x['x'], -(x['c'][4] or 0), x['c'][0]))
@@ -1159,27 +1479,33 @@ def calcular(t, desde, agora):
     # visao Cadastros: clientes
     contrib_cli = [r for r in nac_cli if r['A1_CONTRIB'] == '1']
     zfm_cli = [r for r in cli_ativos if ch_c(r) in zfm]
+    suf_cli = [r for r in cli_ativos if ch_c(r) in zfm or r['A1_SUFRAMA']]
     org_cli = [r for r in cli_ativos if ch_c(r) in orgao]
     ex_cli = [r for r in cli_ativos if r['A1_EST'] == 'EX']
     cad['cli'] = {
         'titulo': 'Clientes', 'unidade': ['cliente', 'clientes'], 'rotina': 'Cadastro de Clientes',
         'escopo': 'Clientes ativos, com os campos que pesam no IBS e na CBS.',
         'rotulos': {'incompletos': 'Com cadastro incompleto', 'uso': 'Só os que compraram em %d' % ano,
-                    'uso_curto': 'compraram em %d' % ano},
-        'colunas': ['Filial', 'Cliente', 'Nome', 'CNPJ ou CPF', 'Município', 'Contribuinte', 'Inscrição estadual', 'Suframa',
-                    'Ente governamental', 'O que falta', 'Compras no ano'],
-        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 't', 't', 'rs'],
+                    'uso_curto': 'compraram em %d' % ano, 'uso_um': 'comprou em %d' % ano},
+        'colunas': ['Filial', 'Cliente', 'Nome', 'Tipo', 'CNPJ ou CPF', 'Município', 'Contribuinte', 'Inscrição estadual',
+                    'Suframa', 'Ente governamental', 'O que falta', 'Compras no ano'],
+        'fmt': ['t', 't', 't', 't', 't', 't', 't', 't', 't', 't', 't', 'rs'],
         'campos': [
             campo_cad('doc', 'CNPJ ou CPF', 'Identifica o destinatário na nota. Conta só os do Brasil.', nac_cli,
                       ch_c, falta_c, comprou_cli),
             campo_cad('mun', 'Município', 'O IBS municipal vai para o município de destino.', nac_cli, ch_c, falta_c,
                       comprou_cli),
+            campo_cad('tipo', 'Tipo do cliente', 'Consumidor final, revenda, produtor rural, solidário ou exportação: '
+                      'decide a TES, o DIFAL e o destino da nota. Aponta revenda não contribuinte, produtor rural sem '
+                      'inscrição e cliente do exterior sem o tipo Exportação.', cli_ativos, ch_c, falta_c, comprou_cli,
+                      medida='em ordem'),
             campo_cad('contrib', 'Contribuinte do ICMS', 'Decide a TES, a base do ICMS e o DIFAL.', nac_cli, ch_c,
                       falta_c, comprou_cli),
             campo_cad('ie', 'Inscrição estadual', 'Contribuinte sem inscrição costuma ser consumidor final cadastrado '
                       'errado. Conta só os contribuintes.', contrib_cli, ch_c, falta_c, comprou_cli),
-            campo_cad('suframa', 'Suframa', 'Benefício da Zona Franca e das Áreas de Livre Comércio. Conta só pessoa '
-                      'jurídica nesses municípios.', zfm_cli, ch_c, falta_c, comprou_cli),
+            campo_cad('suframa', 'Suframa', 'Benefício da Zona Franca e das Áreas de Livre Comércio. Conta a pessoa '
+                      'jurídica nesses municípios e quem tem Suframa preenchida fora deles ou sem a forma de cálculo '
+                      'do desconto.', suf_cli, ch_c, falta_c, comprou_cli, medida='em ordem'),
             campo_cad('ente', 'Ente governamental', 'Venda a órgão público tem tratamento próprio na reforma. Conta '
                       'só os clientes com nome de órgão público.', org_cli, ch_c, falta_c, comprou_cli),
             campo_cad('pais', 'País (exterior)', 'O país e o país do Banco Central vão na nota de exportação.',
@@ -1194,14 +1520,15 @@ def calcular(t, desde, agora):
         contrib = r['A1_CONTRIB']
         cod_ente = ente.get(k)
         cad['cli']['registros'].append(registro(
-            [k[0], '%s/%s' % k[1:], r['A1_NOME'], None if ex else (fmt_doc(r['A1_CGC']) or 'vazio'),
+            [k[0], cod_loja(*k[1:]), r['A1_NOME'], TIPO_CLI.get(r['A1_TIPO'], r['A1_TIPO'] or 'vazio'),
+             None if ex else (fmt_doc(r['A1_CGC']) or 'vazio'),
              ('Exterior, país %s' % (r['A1_PAIS'] or 'vazio')) if ex else municipio(r['A1_EST'], r['A1_COD_MUN']),
              None if ex else SIMNAO.get(contrib, contrib or 'vazio'),
              r['A1_INSCR'] or ('vazia' if contrib == '1' else None),
              r['A1_SUFRAMA'] or ('vazia' if k in zfm else None),
              ENTE_GOV.get(cod_ente, cod_ente) if cod_ente else ('vazio' if k in orgao else None),
              juntar(f) or 'completo', c or None], f, k in comprou_cli, c or 0, k[0],
-            ch=list(k), v=[contrib, r['A1_INSCR'], r['A1_SUFRAMA'], cod_ente or '']))
+            ch=list(k), v=[contrib, r['A1_INSCR'], r['A1_SUFRAMA'], cod_ente or '', r['A1_TIPO']]))
 
     # ================= REGRAS FISCAIS =================
     linhas = []
@@ -1672,7 +1999,7 @@ def calcular(t, desde, agora):
         cad[a]['registros'].sort(key=lambda x: (-x['u'], -x['n'], x['c'][0], x['c'][1]))
 
     # ================= CREDITOS E IMPOSTOS =================
-    linhas = [L(fil, ['%s/%s' % (fil, doc), '%s/%s' % (e['cli']['A1_COD'], e['cli']['A1_LOJA']), e['uf'],
+    linhas = [L(fil, ['%s/%s' % (fil, doc), cod_loja(e['cli']['A1_COD'], e['cli']['A1_LOJA']), e['uf'],
                       TIPO_CLI.get(e['cli']['A1_TIPO'], e['cli']['A1_TIPO']), e['difal']], n=e['difal'])
               for (fil, doc, serie), e in k1_nf.items()]
     linhas.sort(key=lambda x: -x['n'])
@@ -1701,7 +2028,7 @@ def calcular(t, desde, agora):
         k = (r['D2_FILIAL'], r['D2_DOC'], r['D2_SERIE'])
         e = k2_nf.setdefault(k, {'cli': c, 'uf': r['D2_EST'] or c['A1_EST'], 'v': 0.0})
         e['v'] += r['D2_TOTAL']
-    linhas = [L(fil, ['%s/%s' % (fil, doc), '%s/%s' % (e['cli']['A1_COD'], e['cli']['A1_LOJA']), e['uf'],
+    linhas = [L(fil, ['%s/%s' % (fil, doc), cod_loja(e['cli']['A1_COD'], e['cli']['A1_LOJA']), e['uf'],
                       'Não contribuinte' if e['cli']['A1_CONTRIB'] == '2' else 'Sem IE', e['v']], n=e['v'])
               for (fil, doc, serie), e in k2_nf.items()]
     linhas.sort(key=lambda x: -x['n'])
@@ -1772,7 +2099,7 @@ def calcular(t, desde, agora):
         r = sd2_rel.get(rel)
         if r:
             linhas.append(L(r['D2_FILIAL'], ['%s/%s' % (r['D2_FILIAL'], r['D2_DOC']), '%s %s' % (r['D2_ITEM'],
-                                                                                              r['D2_COD']),
+                                                                                              codigo_tela(r['D2_COD'])),
                                              r['D2_CF'], r['D2_TES'], r['D2_TOTAL']]))
         else:
             linhas.append(L(fil_rel.get(rel, ''), ['anterior a %s' % data_br(desde), rel[:13], '-', '-', None]))
@@ -1882,6 +2209,31 @@ def calcular(t, desde, agora):
                 'Documento de Entrada', sufixo=' em %d' % ano, valor=True,
                 ok_texto='toda entrada do ano passou pelo Configurador de Tributos.'))
 
+    linhas = []
+    for k, g in cred_icms_forn.items():
+        a2 = forn_idx.get(k) or {}
+        linhas.append(L(k[0], [cod_loja(*k[1:]), a2.get('A2_NOME', ''),
+                              DEDBSPC.get(a2.get('A2_DEDBSPC'), a2.get('A2_DEDBSPC') or 'vazia'), k[0],
+                              len(g['nfs']), g['icms'], g['mais']], q=g['itens'], n=g['mais']))
+    linhas.sort(key=lambda x: -x['n'])
+    vs.append(V('k9', 'cred', 'crit', 'Crédito de PIS/COFINS com o ICMS na base', ['item de compra', 'itens de compra'],
+                ['Fornecedor', 'Nome', 'Dedução no cadastro', 'Filial', 'Notas no ano', 'ICMS na base',
+                 'Crédito a maior'], ['t', 't', 't', 't', 'int', 'rs', 'rs'], linhas,
+                'Itens de compra do ano, de fornecedor do Brasil, em que a base do crédito de PIS e COFINS ficou maior '
+                'que o valor da mercadoria com frete, seguro, despesas e IPI, menos o ICMS destacado: o ICMS entrou na '
+                'base do crédito. Quem decide isso é o campo "Ded. Base PIS/COFINS" do fornecedor: com "Nenhum" o '
+                'Protheus não tira o ICMS; com "Legado" tira.',
+                'Desde 01/05/2023 o ICMS da compra não dá crédito de PIS e COFINS (Lei 14.592/2023, art. 6º e 7º). '
+                'Crédito a maior é autuação com multa e juros, e a EFD-Contribuições sai errada. A última coluna '
+                'estima o excesso: ICMS na base vezes as alíquotas de PIS e COFINS do item. Compras do exterior '
+                'ficam de fora, porque a base da importação é outra. Na medição de 17/12 havia excesso também em '
+                '2023, 2024 e 2025.',
+                'O Fiscal confirma se há decisão judicial que autorize o crédito; se não há, trocar a dedução desses '
+                'fornecedores para "Legado" ou "ICMS" e retificar a EFD-Contribuições '
+                'desde 05/2023.', 'Cadastro de Fornecedores', sufixo=' em %d' % ano, valor=True,
+                valor_prefixo='crédito a maior', cadastro=True, link=['cad', 'forn', 'Abrir em Cadastros'],
+                ok_texto='nenhuma compra do ano com o ICMS na base do crédito de PIS/COFINS.'))
+
     # ================= FINANCEIRO =================
     se1_nf = set()
     se1_nf_val = defaultdict(float)
@@ -1913,7 +2265,7 @@ def calcular(t, desde, agora):
         k = (fil, r['F2_PREFIXO'], r['F2_DUPL'], r['F2_CLIENTE'])
         ped = pedido.get((fil, r['F2_DOC'], r['F2_SERIE']), '')
         if k not in se1_nf and (fil, ped) not in se1_ped_tem:
-            x1.append(L(fil, ['%s/%s' % (fil, r['F2_DOC']), r['F2_EMISSAO'], '%s/%s' % (r['F2_CLIENTE'], r['F2_LOJA']),
+            x1.append(L(fil, ['%s/%s' % (fil, r['F2_DOC']), r['F2_EMISSAO'], cod_loja(r['F2_CLIENTE'], r['F2_LOJA']),
                               ped or '-', r['F2_VALFAT']], n=r['F2_VALFAT']))
         if k in se1_nf_tem:
             dif = r['F2_VALFAT'] - se1_nf_val[k]
@@ -1965,7 +2317,7 @@ def calcular(t, desde, agora):
         pagos = [r for r in rs if pago(r)]
         if len(rs) > 1 and len(pagos) > 1:
             for i, r in enumerate(rs):
-                linhas.append(L(k[0], ['%s/%s' % (k[1], k[2]), '%s/%s%s' % (r['E2_PREFIXO'] or 'sem prefixo', r['E2_NUM'],
+                linhas.append(L(k[0], [cod_loja(k[1], k[2]), '%s/%s%s' % (r['E2_PREFIXO'] or 'sem prefixo', r['E2_NUM'],
                                                                          ('-' + r['E2_PARCELA']) if r['E2_PARCELA'] else ''),
                                        r['E2_ORIGEM'] or '-', r['E2_BAIXA'], r['E2_VALOR']],
                                 q=1 if i == 0 else 0, n=k[5] * (len(pagos) - 1) if i == 0 else 0))
@@ -1981,7 +2333,7 @@ def calcular(t, desde, agora):
     for r in t['SE2']:
         if r['E2_TIPO'] == 'TX' and r['E2_EMISSAO'] >= desde:
             grp[(r['E2_FILIAL'], r['E2_FORNECE'], r['E2_LOJA'], round(r['E2_VALOR'], 2), r['E2_VENCREA'])].append(r)
-    linhas = [L(k[0], ['%s/%s' % (k[1], k[2]), k[4], len(rs), sum(1 for r in rs if pago(r)), k[3]])
+    linhas = [L(k[0], [cod_loja(k[1], k[2]), k[4], len(rs), sum(1 for r in rs if pago(r)), k[3]])
               for k, rs in sorted(grp.items()) if len(rs) > 1]
     vs.append(V('x5', 'fin', 'cal', 'Guias de imposto com mesmo valor e vencimento', ['grupo', 'grupos'],
                 ['Credor', 'Vencimento', 'Títulos', 'Pagos', 'Valor de cada'], ['t', 'd', 'int', 'int', 'rs'], linhas,
@@ -1994,7 +2346,7 @@ def calcular(t, desde, agora):
     se2_nf = {(r['E2_FILIAL'], r['E2_PREFIXO'], r['E2_NUM'], r['E2_FORNECE'], r['E2_LOJA'])
               for r in t['SE2'] + t.get('SE2_CONF', [])}
     linhas = [L(r['F1_FILIAL'], ['%s/%s' % (r['F1_FILIAL'], r['F1_DOC']), r['F1_DTDIGIT'],
-                                 '%s/%s' % (r['F1_FORNECE'], r['F1_LOJA']), r['F1_DUPL'], r['F1_VALBRUT']],
+                                 cod_loja(r['F1_FORNECE'], r['F1_LOJA']), r['F1_DUPL'], r['F1_VALBRUT']],
                 n=r['F1_VALBRUT'])
               for r in t['SF1'] if r['F1_DUPL'] and
               (r['F1_FILIAL'], r['F1_PREFIXO'], r['F1_DUPL'], r['F1_FORNECE'], r['F1_LOJA']) not in se2_nf]
@@ -2144,14 +2496,14 @@ def confirmar_titulos(fonte, t, st, passo):
                 and (r['F2_FILIAL'], p) not in ped_tem:
             nums += [r['F2_DUPL'], p]
     t['SE1_CONF'] = ler_em_lotes(fonte, 'SE1_CONF', 'SE1', 'Títulos a receber (confirmação)',
-                                 [('E1_FILIAL', 'C'), ('E1_PREFIXO', 'C'), ('E1_NUM', 'C'), ('E1_CLIENTE', 'C')],
+                                 [('E1_FILIAL', 'C'), ('E1_PREFIXO', 'C'), ('E1_NUM', 'C'), ('E1_CLIENTE', 'K')],
                                  'E1_NUM', numeros_ok(nums)) if nums else []
     se2 = {(r['E2_FILIAL'], r['E2_PREFIXO'], r['E2_NUM'], r['E2_FORNECE'], r['E2_LOJA']) for r in t['SE2']}
     nums = [r['F1_DUPL'] for r in t['SF1'] if r['F1_DUPL'] and
             (r['F1_FILIAL'], r['F1_PREFIXO'], r['F1_DUPL'], r['F1_FORNECE'], r['F1_LOJA']) not in se2]
     t['SE2_CONF'] = ler_em_lotes(fonte, 'SE2_CONF', 'SE2', 'Títulos a pagar (confirmação)',
-                                 [('E2_FILIAL', 'C'), ('E2_PREFIXO', 'C'), ('E2_NUM', 'C'), ('E2_FORNECE', 'C'),
-                                  ('E2_LOJA', 'C')], 'E2_NUM', numeros_ok(nums)) if nums else []
+                                 [('E2_FILIAL', 'C'), ('E2_PREFIXO', 'C'), ('E2_NUM', 'C'), ('E2_FORNECE', 'K'),
+                                  ('E2_LOJA', 'K')], 'E2_NUM', numeros_ok(nums)) if nums else []
     print('Confirmação: %d títulos a receber e %d a pagar fora da janela' % (len(t['SE1_CONF']), len(t['SE2_CONF'])),
           flush=True)
 
@@ -2206,7 +2558,7 @@ def carregar(args):
                            and esc.get(r['F2B_CODESC'], '000001') != '000001'})
         t['F24_EXPL_REDUZ'] = set()
         if perf_red:
-            s = Tabela('F24_RED', 'F24', 'Perfis de produto com redução', [('F24_CODIGO', 'C'), ('F24_CDPROD', 'C')],
+            s = Tabela('F24_RED', 'F24', 'Perfis de produto com redução', [('F24_CODIGO', 'C'), ('F24_CDPROD', 'K')],
                        'F24_CODIGO IN (%s)' % ','.join("'%s'" % re.sub(r'[^A-Za-z0-9]', '', p) for p in perf_red))
             t['F24_EXPL_REDUZ'] = {r['F24_CDPROD'] for r in fonte.ler(s)}
         for j, spec in enumerate(especificacoes_f2d(t['_COD_CBS'], t['_COD_IBS'],

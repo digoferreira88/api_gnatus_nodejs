@@ -126,6 +126,19 @@ test('paginaCadastro: filtros de situação, uso e filial; parâmetro estranho c
   assert.equal(VF.paginaCadastro({ aba: '__proto__' }), null);
 });
 
+test('filtro por campo: o texto diz se falta preencher ou se há valor a corrigir', () => {
+  const cad = structuredClone(CAD);
+  cad.abas.cli.campos.push({ k: 'tipo', nome: 'Tipo do cliente', pct: 95, medida: 'em ordem' }, { k: 'suframa', nome: 'Suframa', pct: 80, medida: 'em ordem' },
+    { k: 'doc', nome: 'CNPJ ou CPF', pct: 99, medida: 'preenchido' });
+  fs.writeFileSync(path.join(DIR, 'cadastros.json'), JSON.stringify(cad));
+  const texto = (k) => VF.consultarCadastro({ aba: 'cli', sit: 'campo:' + k }).texto;
+  assert.equal(texto('ente'), 'com ente governamental');
+  assert.equal(texto('ie'), 'sem inscrição estadual');
+  assert.equal(texto('doc'), 'sem CNPJ ou CPF');
+  assert.equal(texto('tipo'), 'com tipo do cliente a corrigir');
+  assert.equal(texto('suframa'), 'com Suframa a corrigir');
+});
+
 test('sem carga nenhuma: retrato e cadastros devolvem null', () => {
   assert.equal(VF.lerRetrato(), null);
   assert.equal(VF.paginaCadastro({ aba: 'cli' }), null);
@@ -175,7 +188,7 @@ test('planilha do cadastro: respeita o filtro e não deixa fórmula do cadastro 
 // ---------------------------------------------------------------- ponte com o Python
 before(() => { if (!temPython) console.log('# ponte: pulada, sem Python 3'); });
 
-test('carga completa com tabelas vazias: 49 verificações e 4 cadastros gravados', comPython, async () => {
+test('carga completa com tabelas vazias: 53 verificações e 4 cadastros gravados', comPython, async () => {
   const app = appFalso();
   const c = VF.iniciarCarga(app, { origem: 'teste' });
   assert.equal(c.iniciou, true);
@@ -183,7 +196,7 @@ test('carga completa com tabelas vazias: 49 verificações e 4 cadastros gravado
   const s = await c.fim;
   assert.equal(s.ok, true, s.erro);
   const r = VF.lerRetrato();
-  assert.equal(r.verificacoes.length, 49);
+  assert.equal(r.verificacoes.length, 53);
   assert.equal(r.gerado, '2026-12-18T09:00:00');
   assert.equal(r.fonte, 'intranet');
   assert.deepEqual(Object.keys(VF.lerCadastros().abas).sort(), ['cli', 'forn', 'prod', 'regras']);
@@ -196,6 +209,22 @@ test('acento, espaço à direita e número do Protheus chegam certos ao cálculo
   const l = VF.paginaCadastro({ aba: 'prod', q: 'odontologica' });
   assert.equal(l.total, 1);
   assert.ok(l.linhas[0].c.includes('CADEIRA ODONTOLÓGICA É'));
+});
+
+// Para o Protheus, ' 012635' e '012635' são dois produtos: o espaço do começo tem de chegar inteiro ao cálculo.
+test('código com espaço no começo não se confunde com o código certo', comPython, async () => {
+  const produto = (B1_COD) => ({ B1_COD, B1_DESC: 'RESINA', B1_TIPO: 'ME', B1_POSIPI: '', B1_ORIGEM: '0', B1_MSBLQL: '2' });
+  assert.equal((await VF.iniciarCarga(appFalso({ SB1: [produto('012635 '), produto(' 012635 ')] }), {}).fim).ok, true);
+  const linhas = VF.paginaCadastro({ aba: 'prod', q: '012635' }).linhas;
+  assert.deepEqual(linhas.map((l) => l.c[0]).sort(), ['012635', '[espaço]012635']);
+  assert.ok(linhas.find((l) => l.c[0] === '[espaço]012635').c.some((v) => /espaço no começo/.test(v)));
+});
+
+// A intranet não tem a planilha de correção do Validador do Diego. Se falhar depois de copiar uma versão nova, ver o LEIAME.
+test('nenhum texto da tela manda usar a planilha de correção', comPython, async () => {
+  assert.equal((await VF.iniciarCarga(appFalso(), {}).fim).ok, true);
+  const citam = VF.lerRetrato().verificacoes.filter((v) => /planilha de corre/i.test(JSON.stringify(v))).map((v) => v.id);
+  assert.deepEqual(citam, []);
 });
 
 // A carga.py original traz "60%%" na p1; corrigimos aqui. Se falhar depois de copiar uma versão nova, ver o LEIAME.

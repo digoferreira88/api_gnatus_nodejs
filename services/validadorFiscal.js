@@ -255,12 +255,18 @@ function filtrarCadastro(a, { sit, uso, busca, filial }) {
   return { regs, contagem };
 }
 
+// Nome do campo no meio da frase: "Origem" vira "origem"; siglas (NCM, GTIN) e nome próprio ficam.
+const minuscula = (s) => (/^([A-Z]{2}|Suframa)/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
+
 function descreverFiltro(a, { sit, uso, busca, filial }) {
   const partes = [];
   if (sit === 'incompletos') partes.push(a.rotulos.incompletos.toLowerCase());
   else if (sit.startsWith('campo:')) {
     const c = a.campos.find((x) => x.k === sit.slice(6)) || { nome: sit.slice(6), pct: 0 };
-    partes.push(c.pct == null ? `com ${c.nome.toLowerCase()}` : `sem ${c.nome}`);
+    const nome = minuscula(c.nome);
+    if (c.pct == null) partes.push(`com ${nome}`);
+    else if ((c.medida || 'preenchido') === 'preenchido') partes.push(`sem ${nome}`);
+    else partes.push(`com ${nome} a corrigir`);   // o cartão conta também valor errado, não só vazio
   }
   if (uso) partes.push(a.rotulos.uso_curto);
   if (busca) partes.push(`busca "${busca.toLowerCase()}"`);
