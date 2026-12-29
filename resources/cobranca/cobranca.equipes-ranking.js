@@ -7,6 +7,9 @@
 //
 // Equipe vem da tabela PG tab_cobranca_bu_equipe (label da BU -> equipe).
 // BUs sem mapeamento aparecem agregadas em "Sem equipe".
+//
+// ?base=vendas: base = pedidos emitidos no periodo e titulos desses pedidos
+// (services/cobrancaVendas); o campo "faturamento" carrega o total vendido.
 
 const trim = (v) => String(v || '').trim();
 const toN = (v) => Number(v || 0);
@@ -25,6 +28,8 @@ const CFOPS_VENDA = [
 // Expressao SQL pra calcular o label da BU (X5_DESCRI ou "<cod> (Desconhecido)")
 // — mesma logica do dashboard pra garantir que o cruzamento bata.
 const EXPR_BU_LABEL = `COALESCE(NULLIF(RTRIM(bu_sx5.X5_DESCRI), ''), RTRIM(sc5.C5_ZTIPO) + ' (Desconhecido)')`;
+
+const Vendas = require('../../services/cobrancaVendas');
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([9001]);
 
@@ -64,6 +69,7 @@ module.exports = (app) => ({
       fimStr    = `${anoMax}1231`;
       periodo = { anoMin, anoMax };
     }
+    const visaoVendas = Vendas.ehVendas(req.query);
     const cfopList  = CFOPS_VENDA.map(c => `'${c}'`).join(',');
 
     try {
@@ -86,7 +92,10 @@ module.exports = (app) => ({
       }));
 
       // 1) Faturamento por BU (NF saida)
-      const fatRows = await Protheus.connectAndQuery(`
+      const periodoBu = { ini: inicioStr, fim: fimStr, grupo: 'bu' };
+      const fatRows = visaoVendas
+        ? (await Vendas.vendas(Protheus, periodoBu)).map(v => ({ buLabel: v.chave, faturado: v.total }))
+        : await Protheus.connectAndQuery(`
         SELECT ${EXPR_BU_LABEL} buLabel, SUM(sd2.D2_VALBRUT) faturado
           FROM SF2010 sf2 WITH (NOLOCK)
           INNER JOIN SD2010 sd2 WITH (NOLOCK)
@@ -112,7 +121,9 @@ module.exports = (app) => ({
       );
 
       // 2) Inadimplencia por BU (titulos nao pagos e vencidos)
-      const inadRows = await Protheus.connectAndQuery(`
+      const inadRows = visaoVendas
+        ? (await Vendas.titulos(Protheus, periodoBu)).map(t => ({ buLabel: t.chave, saldoVencido: t.inadimplente, qtdTitulos: t.qtInadimplente }))
+        : await Protheus.connectAndQuery(`
         SELECT ${EXPR_BU_LABEL} buLabel, SUM(se1.E1_SALDO) saldoVencido, COUNT(*) qtdTitulos
           FROM SE1010 se1 WITH (NOLOCK)
           LEFT JOIN SC5010 sc5 WITH (NOLOCK)
@@ -225,6 +236,7 @@ module.exports = (app) => ({
       }).sort((a, b) => b.faturamento - a.faturamento);
 
       return res.json({
+        base: visaoVendas ? 'vendas' : 'faturamento',
         periodo,
         totais: {
           faturamento: Number(totalFat.toFixed(2)),

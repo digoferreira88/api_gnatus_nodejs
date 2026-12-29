@@ -2,6 +2,8 @@
 // carteira / equipe) em JOINs + condicoes SQL para as queries de:
 //   - FATURAMENTO  (SF2010 sf2 + SD2010 sd2)  -> fragmentos fatJoins / fatWhere
 //   - INADIMPLENCIA (SE1010 se1)              -> fragmentos inadJoins / inadWhere
+//   - VENDAS       (SC5010 sc5 + SA1010 sa1)  -> fragmentos vendaJoins / vendaWhere
+//     (services/cobrancaVendas.js; sc5 e sa1 ja estao na query base)
 //
 // Usado pelo card de "safra" (cobranca.dashboard) e pelo grafico
 // "Faturamento x Inadimplencia" (cobranca.faturamento-vs-inadimplencia), pra os
@@ -116,6 +118,11 @@ async function montar({ Pg }, query) {
   if (fatSx5) fatJoins += `
       LEFT JOIN SX5010 bu_sx5 WITH (NOLOCK) ON bu_sx5.X5_FILIAL = '  ' AND bu_sx5.X5_TABELA = 'Z1' AND RTRIM(bu_sx5.X5_CHAVE) = RTRIM(sc5.C5_ZTIPO) AND bu_sx5.D_E_L_E_T_ <> '*'`;
 
+  // Vendas (pedidos): mesmas condicoes do faturamento, com o cliente do pedido.
+  const vendaJoins = fatSx5 ? `
+      LEFT JOIN SX5010 bu_sx5 WITH (NOLOCK) ON bu_sx5.X5_FILIAL = '  ' AND bu_sx5.X5_TABELA = 'Z1' AND RTRIM(bu_sx5.X5_CHAVE) = RTRIM(sc5.C5_ZTIPO) AND bu_sx5.D_E_L_E_T_ <> '*'` : '';
+  const vendaConds = fatConds.map((c) => c.replace(/sf2\.F2_CLIENTE/g, 'sc5.C5_CLIENTE'));
+
   let inadJoins = '';
   if (inadSa1) inadJoins += `
       LEFT JOIN SA1010 sa1 WITH (NOLOCK) ON sa1.A1_COD = se1.E1_CLIENTE AND sa1.A1_LOJA = se1.E1_LOJA AND sa1.D_E_L_E_T_ <> '*'`;
@@ -126,9 +133,10 @@ async function montar({ Pg }, query) {
 
   return {
     params,
-    fatJoins, inadJoins,
+    fatJoins, inadJoins, vendaJoins,
     fatWhere:  fatConds.length  ? ' AND ' + fatConds.join(' AND ')  : '',
     inadWhere: inadConds.length ? ' AND ' + inadConds.join(' AND ') : '',
+    vendaWhere: vendaConds.length ? ' AND ' + vendaConds.join(' AND ') : '',
     temFiltro: !!(cliente || uf || bu || forma || carteira || equipe)
   };
 }

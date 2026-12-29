@@ -11,7 +11,7 @@
 // Cobrança trabalha — o status do CLIENTE não entra mais (14/12/2026):
 //   - FORA da análise (sai das vendas E da inadimplência): Solicitação de baixa
 //     CR, Distrato, Devolução, Ajuste interno, Acordo jurídico;
-//   - descontado só do "Sem acordos" (fica no Total): Acordo em andamento,
+//   - descontado só do "Sem acordos" (fica no Total): Acordo em dia,
 //     Contrato de Confissão de Dívida, Retenção.
 // Lista FIXA aqui (não segue o filtro escondido da gestora no Painel de Cobrança).
 //

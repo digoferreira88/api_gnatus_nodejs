@@ -10,6 +10,8 @@
 // Filtros opcionais (todos via querystring):
 //   cliente, uf, bu, formaPgto, carteira, equipe, aging, acao
 //   inicio, fim (recorte por emissao do titulo - opcional)
+//   base=vendas  -> visao VENDAS (services/cobrancaVendas): a base dos KPIs passa a
+//                   ser os pedidos emitidos e a "emissao" dos titulos, a do pedido
 
 const trim = (v) => String(v || '').trim();
 const toN  = (v) => Number(v || 0);
@@ -70,6 +72,8 @@ const CFOPS_VENDA = [
 
 const FatInadFiltros = require('../../services/cobrancaFatInadFiltros');
 const FiltroEscondido = require('../../services/cobrancaFiltroEscondido');
+const Vendas = require('../../services/cobrancaVendas');
+const { LABELS: STATUS_LABELS } = require('../../services/cobrancaStatus');
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([9001, 9002, 9003]);
 
@@ -128,6 +132,7 @@ module.exports = (app) => ({
         RTRIM(se1.E1_FORMAPG) formaPgto,
         RTRIM(se1.E1_PEDIDO)  pedido,
         RTRIM(sc5.C5_ZTIPO)   buCod,
+        sc5.C5_EMISSAO        emissaoPedido,
         RTRIM(bu.X5_DESCRI)   buNome,
         se1.E1_EMISSAO        emissao,
         se1.E1_VENCTO         vencimentoOriginal,
@@ -202,6 +207,19 @@ module.exports = (app) => ({
         });
       });
 
+      // Sub-status POR TITULO: coluna da listagem e card "Perda" (titulos marcados
+      // como PERDA — continuam dentro da inadimplencia, o card so mostra quanto sao).
+      const chaveSub = (cod, loja, prefixo, num, parcela, tipo) =>
+        [cod, loja, prefixo, num, parcela, tipo].map(trim).join('|');
+      const subRows = await Pg.connectAndQuery(
+        `SELECT cliente_cod, cliente_loja, titulo_prefixo, titulo_num, titulo_parcela, titulo_tipo, status
+           FROM tab_cobranca_status_titulo`, {});
+      const mapSub = new Map();
+      subRows.forEach(s => mapSub.set(
+        chaveSub(s.cliente_cod, s.cliente_loja, s.titulo_prefixo, s.titulo_num, s.titulo_parcela, s.titulo_tipo), trim(s.status)));
+
+      const visaoVendas = Vendas.ehVendas(req.query);
+
       // ===== Filtro ESCONDIDO por status de cobranca (config GLOBAL da gestora) =====
       // Quando a operadora liga o "checkbox cego" (filtroEscondido=1), remove do
       // dashboard INTEIRO (KPIs + listagem + aging + ABC + safra) os titulos cujo
@@ -243,6 +261,8 @@ module.exports = (app) => ({
       // Acumuladores GLOBAIS (sem filtros de periodo/aging/mes — toda a carteira)
       let globalEmAberto = 0, globalVencido = 0, globalAVencer = 0;
       const globalClientes = new Set(), globalClientesVencidos = new Set();
+      const perdaGlobal = { valor: 0, qtd: 0 };   // toda a carteira (escopo carteira/equipe)
+      const perdaSafra  = { valor: 0, qtd: 0 };   // titulos emitidos no mes (mesmo recorte do safraMes)
       const porClienteGlobal = {}; // cliKey -> saldo total (pra curva ABC do acumulado geral)
 
       // Conta formas de pagamento DISTINTAS na carteira inteira (antes dos
@@ -263,7 +283,10 @@ module.exports = (app) => ({
         const acao  = mapAcao.get(cliKey)  || null;
         const dias  = toN(r.diasAtraso);
         const aging = classificarAging(dias);
-        const sem   = semanaIso(trim(r.emissao));
+        // Data de "emissao" que classifica o titulo: a do pedido na visao Vendas.
+        const dataRef = visaoVendas ? Vendas.dataPedidoOuTitulo(r.emissaoPedido, r.emissao) : trim(r.emissao);
+        const sem   = semanaIso(dataRef);
+        const subStatus = mapSub.get(chaveSub(r.clienteCod, r.clienteLoja, r.prefixo, r.numero, r.parcela, r.tipo)) || '';
 
         // BU label exatamente como a planilha apoio espera:
         //   - X5_DESCRI quando existe
@@ -283,6 +306,14 @@ module.exports = (app) => ({
           globalEmAberto += saldoNum;
           globalClientes.add(cliKey);
           porClienteGlobal[cliKey] = (porClienteGlobal[cliKey] || 0) + saldoNum;
+          if (subStatus === 'PERDA') {
+            perdaGlobal.valor += saldoNum;
+            perdaGlobal.qtd += 1;
+            if (fMes && dataRef.slice(0, 6) === fMes && (!fFormaPgto || trim(r.formaPgto) === fFormaPgto)) {
+              perdaSafra.valor += saldoNum;
+              perdaSafra.qtd += 1;
+            }
+          }
           if (dias > 0) {
             globalVencido += saldoNum;
             globalClientesVencidos.add(cliKey);
@@ -297,12 +328,12 @@ module.exports = (app) => ({
         if (fAging     && aging.codigo                         !== fAging)    return;
         if (fAcao      && (acao?.tipoAcao || '')               !== fAcao)     return;
         if (fFormaPgto && trim(r.formaPgto)                    !== fFormaPgto) return;
-        if (fInicio    && trim(r.emissao) < fInicio)                          return;
-        if (fFim       && trim(r.emissao) > fFim)                             return;
-        if (fAno       && trim(r.emissao).slice(0, 4) !== fAno)               return;
+        if (fInicio    && dataRef < fInicio)                                  return;
+        if (fFim       && dataRef > fFim)                                     return;
+        if (fAno       && dataRef.slice(0, 4) !== fAno)                       return;
         // Recorte mensal: classifica pelo vencimento (E1_VENCREA) ou pela emissao
         if (fMes) {
-          const dataRefMes = modoMes === 'emissao' ? trim(r.emissao) : trim(r.vencimento);
+          const dataRefMes = modoMes === 'emissao' ? dataRef : trim(r.vencimento);
           if (dataRefMes.slice(0, 6) !== fMes) return;
         }
 
@@ -335,6 +366,9 @@ module.exports = (app) => ({
           buCod: buCod || '—',
           buNome: buLabel,
           emissao: trim(r.emissao),
+          emissaoPedido: trim(r.emissaoPedido),
+          subStatus,
+          subStatusLabel: STATUS_LABELS[subStatus] || subStatus,
           vencimentoOriginal: trim(r.vencimentoOriginal),
           vencimento: trim(r.vencimento),
           valor: toN(r.valor),
@@ -361,6 +395,7 @@ module.exports = (app) => ({
 
       // KPIs
       let totalEmAberto = 0, totalVencido = 0, totalAVencer = 0;
+      const perda = { valor: 0, qtd: 0 };
       const clientesUnicos = new Set();
       const clientesVencidos = new Set();
 
@@ -375,6 +410,7 @@ module.exports = (app) => ({
       titulos.forEach(t => {
         const cliKey = `${t.clienteCod}-${t.clienteLoja}`;
         clientesUnicos.add(cliKey);
+        if (t.subStatus === 'PERDA') { perda.valor += t.saldo; perda.qtd += 1; }
         totalEmAberto += t.saldo;
         if (t.diasAtraso > 0) {
           totalVencido += t.saldo;
@@ -521,6 +557,19 @@ module.exports = (app) => ({
           const fimMes = `${fMes}${String(ultimoDiaMes).padStart(2, '0')}`;
           const cfopList = CFOPS_VENDA.map(c => `'${c}'`).join(',');
           const fi = await FatInadFiltros.montar({ Pg }, req.query);
+          if (visaoVendas) {
+            const periodo = { ini: iniMes, fim: fimMes, fi };
+            const [vend] = await Vendas.vendas(Protheus, periodo);
+            const [tit] = await Vendas.titulos(Protheus, { ...periodo, se1Extra: fe.se1Sql('se1') });
+            const base = vend ? vend.total : 0;
+            const { emAberto, inadimplente, qtInadimplente } = tit || { emAberto: 0, inadimplente: 0, qtInadimplente: 0 };
+            safraMes = {
+              mes: fMes, base: 'vendas', faturamento: base, emAberto, inadimplente,
+              aVencer: Math.max(0, emAberto - inadimplente),
+              pctInadimplencia: base > 0 ? (inadimplente / base) * 100 : 0,
+              qtInadimplente, perda: perdaSafra
+            };
+          } else {
           const spFat = { filial, ini: iniMes, fim: fimMes, ...fi.params };
           const fatRows = await Protheus.connectAndQuery(`
             SELECT SUM(sd2.D2_VALBRUT) faturado
@@ -546,13 +595,16 @@ module.exports = (app) => ({
           const inad = toN(seRows[0]?.inadimplente);
           safraMes = {
             mes: fMes,
+            base: 'faturamento',
             faturamento,
             emAberto,
             inadimplente: inad,
             aVencer: Math.max(0, emAberto - inad),
             pctInadimplencia: faturamento > 0 ? (inad / faturamento) * 100 : 0,
-            qtInadimplente: toN(seRows[0]?.qt_inadimplente)
+            qtInadimplente: toN(seRows[0]?.qt_inadimplente),
+            perda: perdaSafra
           };
+          }
         } catch (e) {
           console.warn('cobranca/dashboard safraMes:', e.message);
         }
@@ -576,6 +628,7 @@ module.exports = (app) => ({
           ano: req.query.ano || null,
           mes: fMes,
           modoMes,
+          base: visaoVendas ? 'vendas' : 'faturamento',
           filtroEscondido
         },
         kpis: {
@@ -584,6 +637,7 @@ module.exports = (app) => ({
           qtdClientes: clientesUnicos.size,
           totalVencido,
           totalAVencer,
+          perda,
           qtdTitulos: titulos.length,
           qtdClientesVencidos: clientesVencidos.size,
           // % inadimplencia do mes = vencido_mes ÷ em_aberto_mes
@@ -595,6 +649,7 @@ module.exports = (app) => ({
           totalEmAberto: globalEmAberto,
           totalAVencer: globalAVencer,
           totalVencido: globalVencido,
+          perda: perdaGlobal,
           qtdClientes: globalClientes.size,
           qtdClientesVencidos: globalClientesVencidos.size,
           indiceInadimplencia: indiceInadimplenciaGeral,

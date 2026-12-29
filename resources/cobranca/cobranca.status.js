@@ -1,8 +1,8 @@
 // Atualiza o status de cobrança de um CLIENTE (upsert).
 // Desde 09/11/2026 o status do cliente é só RECUPERAVEL / NAO_RECUPERAVEL /
-// JURIDICO (lista canônica em services/cobrancaStatus.js). Os demais status (Em
+// JURIDICO e, desde 29/12/2026, as versões RECOMPRA_* (lista canônica em services/cobrancaStatus.js). Os demais status (Em
 // cobrança, Protesto…) são SUB-STATUS e ficam por título (cobranca.status-titulo).
-const { STATUS_CLIENTE_SET } = require('../../services/cobrancaStatus');
+const { STATUS_CLIENTE_SET, STATUS_CLIENTE_LIST } = require('../../services/cobrancaStatus');
 
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([9001, 9002]);
 
@@ -22,7 +22,7 @@ module.exports = (app) => ({
 
     if (!cod || !loja) return res.status(400).json({ message: 'Cliente é obrigatório.' });
     if (!STATUS_CLIENTE_SET.has(status)) {
-      return res.status(400).json({ message: 'Status do cliente inválido. Use Recuperável, Não recuperável ou Jurídico.' });
+      return res.status(400).json({ message: `Status do cliente inválido. Use: ${STATUS_CLIENTE_LIST.map((s) => s.label).join(', ')}.` });
     }
 
     try {

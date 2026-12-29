@@ -66,6 +66,7 @@ const CFOPS_VENDA = [
 
 const FatInadFiltros = require('../../services/cobrancaFatInadFiltros');
 const FiltroEscondido = require('../../services/cobrancaFiltroEscondido');
+const Vendas = require('../../services/cobrancaVendas');
 const requirePerm = (app) => require('../../middlewares/requirePerm')(app)([9001, 9002, 9003]);
 
 module.exports = (app) => ({
@@ -174,6 +175,43 @@ module.exports = (app) => ({
     // Filtros da tela (cliente/uf/bu/forma/carteira/equipe) -> fragmentos SQL (helper compartilhado)
     const fi = await FatInadFiltros.montar({ Pg }, req.query);
     Object.assign(sqlParams, fi.params);
+
+    // Visao VENDAS da Carteira de Cobranca (?base=vendas): base = pedidos emitidos no
+    // mes, inadimplencia = vencido dos titulos desses pedidos — a mesma conta dos
+    // cards. Devolve so o que a aba do dashboard usa (periodo, totais, serie); o
+    // campo "faturado" carrega o total vendido.
+    if (Vendas.ehVendas(req.query)) {
+      try {
+        const periodo = { ini: inicioStr, fim: fimStr, grupo: 'mes', fi };
+        const [vend, tit] = await Promise.all([
+          Vendas.vendas(Protheus, periodo),
+          Vendas.titulos(Protheus, { ...periodo, se1Extra: fe.se1Sql('se1') })
+        ]);
+        const porMes = new Map();
+        const ponto = (k) => {
+          if (!porMes.has(k)) porMes.set(k, { faturado: 0, emAberto: 0, inadimplencia: 0, qtdTitulos: 0 });
+          return porMes.get(k);
+        };
+        vend.forEach(v => { ponto(v.chave).faturado = v.total; });
+        tit.forEach(t => Object.assign(ponto(t.chave), { emAberto: t.emAberto, inadimplencia: t.inadimplente, qtdTitulos: t.qtInadimplente }));
+        const nomes = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+        const pct = (i, b) => (b > 0 ? Number(((i / b) * 100).toFixed(2)) : 0);
+        const serieV = [...porMes.keys()].sort().map(k => {
+          const p = porMes.get(k), mes = Number(k.slice(4, 6));
+          return { ymes: k, ano: k.slice(0, 4), mes, label: `${nomes[mes - 1]}/${k.slice(2, 4)}`, ...p, pctInadimplencia: pct(p.inadimplencia, p.faturado) };
+        });
+        const soma = (campo) => serieV.reduce((s, x) => s + x[campo], 0);
+        const faturado = soma('faturado'), inadimplencia = soma('inadimplencia');
+        return res.json({
+          base: 'vendas', periodo: { anoMin, anoMax },
+          totais: { faturado, inadimplencia, pctInadimplencia: pct(inadimplencia, faturado) },
+          serie: serieV
+        });
+      } catch (err) {
+        console.error('fat-vs-inad vendas:', err);
+        return res.status(500).json({ message: 'Erro ao montar vendas x inadimplencia.' });
+      }
+    }
 
     // Forma de pagamento: a serie/faturamento ja respeitam via fi (E1_FORMAPG/C5_FORMAPG).
     // topClientes/aging/porEquipe usam condBuInad, entao aplicamos condForma neles (mesmo @forma).
