@@ -188,7 +188,7 @@ test('planilha do cadastro: respeita o filtro e não deixa fórmula do cadastro 
 // ---------------------------------------------------------------- ponte com o Python
 before(() => { if (!temPython) console.log('# ponte: pulada, sem Python 3'); });
 
-test('carga completa com tabelas vazias: 54 verificações e 4 cadastros gravados', comPython, async () => {
+test('carga completa com tabelas vazias: 55 verificações e 4 cadastros gravados', comPython, async () => {
   const app = appFalso();
   const c = VF.iniciarCarga(app, { origem: 'teste' });
   assert.equal(c.iniciou, true);
@@ -196,7 +196,7 @@ test('carga completa com tabelas vazias: 54 verificações e 4 cadastros gravado
   const s = await c.fim;
   assert.equal(s.ok, true, s.erro);
   const r = VF.lerRetrato();
-  assert.equal(r.verificacoes.length, 54);
+  assert.equal(r.verificacoes.length, 55);
   assert.equal(r.gerado, '2026-12-18T09:00:00');
   assert.equal(r.fonte, 'intranet');
   assert.deepEqual(Object.keys(VF.lerCadastros().abas).sort(), ['cli', 'forn', 'prod', 'regras']);
@@ -235,6 +235,22 @@ test('Zona Franca sem Suframa: revenda na c7 e clínica na c10, sem misturar', c
   const nomes = (id) => v(id).linhas.map((l) => l.c[1]).sort();
   assert.deepEqual(nomes('c7'), ['CLIENTE 000001']);
   assert.deepEqual(nomes('c10'), ['CLIENTE 000002', 'CLIENTE 000003']);
+});
+
+test('k10: PIS/COFINS destacado na Zona Franca soma o nacional e deixa o importado de fora', comPython, async () => {
+  const cli = (A1_COD, mais) => ({ A1_COD, A1_LOJA: '01', A1_NOME: 'CLIENTE ' + A1_COD, A1_PESSOA: 'J', A1_EST: 'AM', A1_COD_MUN: '02603', A1_CONTRIB: '2', A1_TIPO: 'F', A1_SUFRAMA: '', A1_MSBLQL: '2', ...mais });
+  const item = (D2_CLIENTE, D2_DOC, mais) => ({ D2_CLIENTE, D2_LOJA: '01', D2_DOC, D2_SERIE: '1', D2_COD: '0001', D2_TES: '531', D2_CF: '6108', D2_TOTAL: 1000, D2_VALIMP5: 76, D2_VALIMP6: 16.5, D2_CLASFIS: '000', ...mais });
+  const s = await VF.iniciarCarga(appFalso({
+    SA1: [cli('000001'), cli('000002', { A1_EST: 'SP', A1_COD_MUN: '05500' })],
+    SB1: [{ B1_COD: '0001', B1_DESC: 'CADEIRA', B1_TIPO: 'PA', B1_ORIGEM: '0', B1_MSBLQL: '2' }],
+    SF4: [{ F4_CODIGO: '531', F4_CSTPIS: '01', F4_CSTCOF: '01' }],
+    SD2: [item('000001', '000000001'), item('000001', '000000002', { D2_CLASFIS: '100' }), item('000001', '000000003', { D2_CF: '6933' }), item('000002', '000000004')]
+  }), {}).fim;
+  assert.equal(s.ok, true, s.erro);
+  const v = VF.lerRetrato().verificacoes.find((x) => x.id === 'k10');
+  assert.equal(v.linhas.length, 1);
+  assert.deepEqual([v.linhas[0].c[1], ...v.linhas[0].c.slice(-3)], ['CLIENTE 000001', 1, 1000, 92.5]);
+  assert.ok(JSON.stringify(v).includes('R$ 92,50 de PIS/COFINS'));   // o importado, só no texto
 });
 
 // A intranet não tem a planilha de correção do Validador do Diego. Se falhar depois de copiar uma versão nova, ver o LEIAME.

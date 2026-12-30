@@ -125,7 +125,8 @@ def especificacoes(desde, desde_fin):
                [('D2_FILIAL', C), ('D2_DOC', C), ('D2_SERIE', C), ('D2_ITEM', C), ('D2_COD', K), ('D2_CLIENTE', K),
                 ('D2_LOJA', K), ('D2_EMISSAO', D), ('D2_CF', C), ('D2_TES', C), ('D2_TOTAL', N), ('D2_VALICM', N),
                 ('D2_DIFAL', N), ('D2_VFCPDIF', N), ('D2_PEDIDO', C), ('D2_EST', C), ('D2_IDTRIB', C),
-                ('D2_PICM', N), ('D2_BASEICM', N), ('D2_VALIPI', N)],
+                ('D2_PICM', N), ('D2_BASEICM', N), ('D2_VALIPI', N), ('D2_CLASFIS', C), ('D2_VALIMP5', N),
+                ('D2_VALIMP6', N)],
                "D2_EMISSAO>='%s' AND D2_TIPO='N'" % desde),
         Tabela('SD1', 'SD1', 'Itens das notas de entrada',
                [('D1_FILIAL', C), ('D1_DOC', C), ('D1_SERIE', C), ('D1_ITEM', C), ('D1_FORNECE', K), ('D1_LOJA', K),
@@ -578,6 +579,11 @@ def pct(a, b):
 
 def juntar(f):
     return ', '.join(x[1] for x in f)
+
+
+def fmt_rs(v):
+    """R$ 1.234,56 para texto de verificacao."""
+    return 'R$ ' + ('{:,.2f}'.format(v).replace(',', '_').replace('.', ',').replace('_', '.'))
 
 
 def fmt_doc(doc):
@@ -2280,6 +2286,66 @@ def calcular(t, desde, agora):
                 'desde 05/2023.', 'Cadastro de Fornecedores', sufixo=' em %d' % ano, valor=True,
                 valor_prefixo='crédito a maior', cadastro=True, link=['cad', 'forn', 'Abrir em Cadastros'],
                 ok_texto='nenhuma compra do ano com o ICMS na base do crédito de PIS/COFINS.'))
+
+    # k10: PIS/COFINS destacado em venda para a Zona Franca / Area de Livre Comercio. Lei 10.996/2004 art. 2:
+    # aliquota zero para pessoa juridica da area que usa diretamente ou revende, com ou sem Suframa (parecer de
+    # 30/12/2026, conhecimento/reforma-regras.md 8.4). Ficam de fora produto importado (origem 1, 2, 6, 7), servico,
+    # garantia estendida (CFOP x933) e item sem PIS/COFINS. Na SD2 da Gnatus PIS = D2_VALIMP6 e COFINS = D2_VALIMP5.
+    # A excecao das ALC (atacadista/varejista nao cumulativo) o Fiscal confere na lista.
+    ZFM_MUN = {('AM', '02603'), ('AM', '01902'), ('AM', '03569'), ('AM', '03536')}
+    zf_cli = {}
+    for r in t['SD2']:
+        pc = r['D2_VALIMP5'] + r['D2_VALIMP6']
+        if pc <= 0 or r['D2_CF'][-3:] == '933':
+            continue
+        kc = (r['D2_FILIAL'], r['D2_CLIENTE'], r['D2_LOJA'])
+        c = cli.get(kc)
+        if not c or c['A1_PESSOA'] != 'J' or (c['A1_EST'], c['A1_COD_MUN']) not in ZONA_FRANCA:
+            continue
+        f4 = tes.get((r['D2_FILIAL'], r['D2_TES'])) or {}
+        if f4.get('F4_CSTPIS') != '01' or (prod.get(r['D2_COD']) or {}).get('B1_TIPO') == 'SV':
+            continue
+        g = zf_cli.setdefault(kc, {'cli': c, 'base': 0.0, 'pc': 0.0, 'nfs': set(), 'imp': 0.0})
+        if (r['D2_CLASFIS'] or '')[:1] in ('1', '2', '6', '7'):
+            g['imp'] += pc
+            continue
+        g['base'] += r['D2_TOTAL']
+        g['pc'] += pc
+        g['nfs'].add(r['D2_DOC'] + r['D2_SERIE'])
+    linhas = []
+    zf_imp = 0.0
+    for (fil, cod, loja), g in zf_cli.items():
+        zf_imp += g['imp']
+        if g['pc'] <= 0:
+            continue
+        c = g['cli']
+        linhas.append(L(fil, [cod_loja(cod, loja), c['A1_NOME'],
+                              '%s/%s' % (ZONA_FRANCA[(c['A1_EST'], c['A1_COD_MUN'])], c['A1_EST']),
+                              'Zona Franca' if (c['A1_EST'], c['A1_COD_MUN']) in ZFM_MUN else 'Área de Livre Comércio',
+                              TIPO_CLI.get(c['A1_TIPO'], c['A1_TIPO'] or 'vazio'), 'sim' if c['A1_SUFRAMA'] else 'não',
+                              len(g['nfs']), g['base'], g['pc']], n=g['pc'], x=0 if c['A1_SUFRAMA'] else 1))
+    linhas.sort(key=lambda x: -x['n'])
+    vs.append(V('k10', 'cred', 'warn', 'PIS/COFINS destacado em venda para a Zona Franca (confirmar)',
+                ['cliente', 'clientes'],
+                ['Cliente', 'Nome', 'Município', 'Área', 'Tipo', 'Suframa', 'Notas no ano', 'Base',
+                 'PIS e COFINS'], ['t', 't', 't', 't', 't', 't', 'int', 'rs', 'rs'], linhas,
+                'Vendas do ano a pessoa jurídica de Manaus, Itacoatiara, Rio Preto da Eva, Presidente Figueiredo ou de '
+                'uma Área de Livre Comércio em que a nota saiu com PIS e COFINS (CST 01), somadas por cliente. Ficam de '
+                'fora produto importado (%s de PIS/COFINS no ano), serviço e garantia estendida. A venda a revenda '
+                'com Suframa já sai sem os dois pela TES da Zona Franca.' % fmt_rs(zf_imp),
+                'A Lei 10.996/2004 (art. 2º) dá alíquota zero de PIS e COFINS à venda de mercadoria para pessoa jurídica '
+                'da Zona Franca que a usa diretamente ou revende, com ou sem inscrição Suframa. Nas Áreas de Livre '
+                'Comércio a regra não vale para atacadista e varejista do lucro real. A Gnatus destaca os dois quando '
+                'o cliente não tem Suframa: em tese, 9,25%% pagos sem ser devidos. Antes de recuperar, o Fiscal '
+                'precisa fechar: prova da entrada na área sem PIN-e, texto da lei na nota, a devolução ao cliente '
+                '(art. 166 do CTN) e se a lei alcança a clínica, que nenhuma Solução de Consulta tratou. Risco de '
+                'aplicar errado: os 9,25%% mais multa de 75%%.' % (),
+                'O Fiscal confirma o entendimento, de preferência com consulta formal à Receita, e decide sobre '
+                'retificar a EFD-Contribuições e pedir a restituição. Para as próximas vendas: TES com CST 06 de '
+                'PIS/COFINS e o texto da Lei 10.996 na nota para o cliente da Zona Franca, com ou sem Suframa.',
+                'Cadastro de TES', sufixo=' em %d' % ano, valor=True, valor_prefixo='PIS/COFINS',
+                extras=[{'tipo': 'x', 'rotulo': 'sem Suframa'}], link=['cli', 'c10', 'Ver as clínicas sem Suframa'],
+                ok_texto='nenhuma venda do ano para a Zona Franca saiu com PIS e COFINS.'))
 
     # ================= FINANCEIRO =================
     se1_nf = set()
