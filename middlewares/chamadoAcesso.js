@@ -1,5 +1,4 @@
-// Acesso ao módulo de chamados de TI. Só token de usuário interno: franqueado e motorista
-// têm ids de outras tabelas, que podem coincidir com os de tab_intranet_usr.
+// Acesso ao módulo de chamados de TI. Só token de usuário interno.
 // Define req.chamados = { id, nome, atendeTI } (atendeTI = perm 1036 ou 0).
 module.exports = (app) => async (req, res, next) => {
   try {

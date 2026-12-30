@@ -19,10 +19,9 @@ if (T.ligado) {
     Pg = await T.abrir('t_chamado_rotas');
     mock.method(require('../services/chamadoEmail'), 'processar', async () => ({}));
     mock.method(require('../services/auditoria'), 'registrar', async () => {});
-    await Pg.pool.query(`INSERT INTO tab_intranet_usr_franqueado (id, nome, email, senha, ativo) VALUES (3, 'Franq', 'f@x', 'x', true)`).catch(e => { throw new Error(`franqueado: ${e.message}`); });
     const express = require('express');
     const app = express();
-    app.services = { Pg, Mysql: {}, Jwt: { verify: (t) => JSON.parse(Buffer.from(t, 'base64')) } };
+    app.services = { Pg, Jwt: { verify: (t) => JSON.parse(Buffer.from(t, 'base64')) } };
     app.use(express.json());
     const auth = require('../middlewares/authentication')(app);
     const pasta = path.join(__dirname, '../resources/chamados');
@@ -79,9 +78,9 @@ test('recusa tipo proibido, 6 arquivos e mais de 15 MB, sem deixar arquivo no di
   assert.equal((await form('/abrir', 1, { ...pedido(), titulo: '' }, [['a.txt', 'x']])).status, 400);
   assert.equal(arquivos().length, antes);
 });
-test('franqueado com o mesmo id de um atendente: 403; sem token: 401', op, async () => {
-  assert.equal((await get('/contexto', [3, 'franqueado'])).status, 403);
-  assert.equal((await get('/fila', [3, 'franqueado'])).status, 403);
+test('token que não é de usuário interno, com o mesmo id de um atendente: 401; sem token: 401', op, async () => {
+  assert.equal((await get('/contexto', [3, 'franqueado'])).status, 401);
+  assert.equal((await get('/fila', [3, 'franqueado'])).status, 401);
   assert.equal((await fetch(`${base}/contexto`)).status, 401);
 });
 test('rotas da TI: 403 para usuário comum; 1036 e 0 passam', op, async () => {

@@ -1,4 +1,4 @@
-// Middleware de autenticacao JWT.
+// Middleware de autenticacao JWT. So usuario interno da intranet.
 //
 // JWT vem APENAS via header Authorization: Bearer <token>.
 // Aceitar via querystring (?token=) vazava o token em logs do Nginx, Referer
@@ -10,7 +10,7 @@
 // algum endpoint imprudente fizer res.json({ user: req.user[0] }).
 
 module.exports = (app) => {
-  let { Jwt, Mysql, Pg } = app.services;
+  const { Jwt, Pg } = app.services;
 
   return async (req, res, next) => {
     try {
@@ -23,34 +23,16 @@ module.exports = (app) => {
       var decoded = Jwt.verify(token);
       if (!decoded?.id) return res.status(401).send('Invalid token');
 
-      // Busca o usuario conforme tipo do token. SELECT enumerado pra nao
-      // trazer SENHA/cofre_* desnecessariamente.
-      if (decoded.type === 'usuario') {
-        req.user = await Pg.connectAndQuery(
-          `SELECT id, nome, email, matricula, ativo, codigo_protheus, ramal
-             FROM tab_intranet_usr WHERE id = @id AND ativo = true`,
-          { id: decoded.id }
-        );
-      } else if (decoded.type === 'motorista') {
-        req.user = await Mysql.queryOne(
-          'select * from TAB_MOTORISTA where id = ? and ativo = 1',
-          [decoded.id]
-        );
-      } else if (decoded.type === 'eco_camarote') {
-        req.user = await Mysql.queryOne(
-          'select * from TAB_ECO_CAMAROTE_LOGIN_USR WHERE id = ? and ativo = 1',
-          [decoded.id]
-        );
-      } else if (decoded.type === 'franqueado') {
-        req.user = await Pg.connectAndQuery(
-          `SELECT * FROM tab_intranet_usr_franqueado WHERE id = @id AND ativo = true`,
-          { id: decoded.id }
-        );
-      } else {
-        return res.status(401).send('Invalid token');
-      }
+      // So usuario interno: o id do token e conferido contra tab_intranet_usr, a mesma
+      // tabela das permissoes. SELECT enumerado pra nao trazer SENHA/cofre_*.
+      if (decoded.type !== 'usuario') return res.status(401).send('Invalid token');
+      req.user = await Pg.connectAndQuery(
+        `SELECT id, nome, email, matricula, ativo, codigo_protheus, ramal
+           FROM tab_intranet_usr WHERE id = @id AND ativo = true`,
+        { id: decoded.id }
+      );
 
-      if (!req.user || (Array.isArray(req.user) && req.user.length === 0)) {
+      if (!req.user || req.user.length === 0) {
         return res.status(401).send('Invalid token');
       }
 

@@ -15,10 +15,9 @@ if (T.ligado) {
     Pg = await T.abrir('t_tap_rotas');
     mock.method(require('../services/chamadoEmail'), 'processar', async () => ({}));
     mock.method(require('../services/auditoria'), 'registrar', async () => {});
-    await Pg.pool.query(`INSERT INTO tab_intranet_usr_franqueado (id, nome, email, senha, ativo) VALUES (3, 'Franq', 'f@x', 'x', true)`);
     const express = require('express');
     const app = express();
-    app.services = { Pg, Mysql: {}, Jwt: { verify: (t) => JSON.parse(Buffer.from(t, 'base64')) } };
+    app.services = { Pg, Jwt: { verify: (t) => JSON.parse(Buffer.from(t, 'base64')) } };
     app.use(express.json());
     const auth = require('../middlewares/authentication')(app);
     const pasta = path.join(__dirname, '../resources/chamados');
@@ -79,15 +78,15 @@ test('assinante lê o termo e o PDF, e mais nada do chamado', op, async () => {
   assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
   for (const q of [1, 3]) assert.ok((await ler(`/detalhe/${id}/tap`, q)).alteracoes.length > 0);
 });
-test('quem não participa recebe 404 nas 4 rotas; franqueado, 403', op, async () => {
+test('quem não participa recebe 404 nas 4 rotas; token que não é de usuário interno, 401', op, async () => {
   const id = await novo();
   assert.equal((await get(`/detalhe/${id}/tap`, 2)).status, 404);
   assert.equal((await get(`/detalhe/${id}/tap/pdf`, 2)).status, 404);
   assert.equal((await envia('PUT', `/detalhe/${id}/tap/secao`, 2, { secao: 'contexto', valor: {}, revisao: 0 })).status, 404);
   assert.equal((await acao(id, 2, 'enviar')).status, 404);
   assert.equal((await get('/detalhe/999/tap', 3)).status, 404);
-  assert.equal((await get(`/detalhe/${id}/tap`, [3, 'franqueado'])).status, 403);
-  assert.equal((await get('/tap-pessoas', [3, 'franqueado'])).status, 403);
+  assert.equal((await get(`/detalhe/${id}/tap`, [3, 'franqueado'])).status, 401);
+  assert.equal((await get('/tap-pessoas', [3, 'franqueado'])).status, 401);
   assert.equal((await acao(id, 1, 'constructor')).status, 400);
 });
 test('assinaturas pendentes: contador, lista e fim depois de assinar', op, async () => {

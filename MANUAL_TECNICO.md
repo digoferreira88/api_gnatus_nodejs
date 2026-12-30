@@ -21,7 +21,6 @@ A Intranet GNATUS substitui processos manuais (planilhas, sistemas legados, form
 **Bancos**:
 - **PostgreSQL 16** (`intranet`) — todos os dados próprios da intranet (usuários, perms, cofre, cobrança, equipamentos, atribuições)
 - **MSSQL Protheus** (read-only) — leitura do ERP via VPN/NAT (SE1, SA1, SC5, SF2, SD1, SX5, SB1/SB2, SG1, etc.)
-- **MySQL** — apenas autenticação de tipos legados (`motorista`, `eco_camarote`)
 
 ---
 
@@ -77,8 +76,7 @@ A pasta vira prefixo: `resources/cobranca/cobranca.dashboard.js` com `route: '/d
 
 **Autenticação** ([`middlewares/authentication.js`](middlewares/authentication.js)): valida Bearer JWT, popula `req.user` consultando o banco apropriado conforme `decoded.type`:
 - `usuario` (default) → `tab_intranet_usr` (Postgres)
-- `motorista`, `eco_camarote` → MySQL legado
-- `franqueado` → tabela específica (não usada na intranet web atual)
+- Qualquer outro tipo, ou sem tipo = 401. Os tipos legados `motorista`, `eco_camarote` e `franqueado`, e o MySQL que os atendia, foram removidos em 30/12/2026
 
 **Padrão de query**: SQL parametrizado via [`services/pg.js`](services/pg.js) com tradução de sintaxe MSSQL→PG (`@param` → `$N`, `GETDATE()` → `NOW()`). Retornos sempre RTRIM em strings do Protheus.
 
