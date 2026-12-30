@@ -188,7 +188,7 @@ test('planilha do cadastro: respeita o filtro e não deixa fórmula do cadastro 
 // ---------------------------------------------------------------- ponte com o Python
 before(() => { if (!temPython) console.log('# ponte: pulada, sem Python 3'); });
 
-test('carga completa com tabelas vazias: 53 verificações e 4 cadastros gravados', comPython, async () => {
+test('carga completa com tabelas vazias: 54 verificações e 4 cadastros gravados', comPython, async () => {
   const app = appFalso();
   const c = VF.iniciarCarga(app, { origem: 'teste' });
   assert.equal(c.iniciou, true);
@@ -196,7 +196,7 @@ test('carga completa com tabelas vazias: 53 verificações e 4 cadastros gravado
   const s = await c.fim;
   assert.equal(s.ok, true, s.erro);
   const r = VF.lerRetrato();
-  assert.equal(r.verificacoes.length, 53);
+  assert.equal(r.verificacoes.length, 54);
   assert.equal(r.gerado, '2026-12-18T09:00:00');
   assert.equal(r.fonte, 'intranet');
   assert.deepEqual(Object.keys(VF.lerCadastros().abas).sort(), ['cli', 'forn', 'prod', 'regras']);
@@ -218,6 +218,23 @@ test('código com espaço no começo não se confunde com o código certo', comP
   const linhas = VF.paginaCadastro({ aba: 'prod', q: '012635' }).linhas;
   assert.deepEqual(linhas.map((l) => l.c[0]).sort(), ['012635', '[espaço]012635']);
   assert.ok(linhas.find((l) => l.c[0] === '[espaço]012635').c.some((v) => /espaço no começo/.test(v)));
+});
+
+test('Zona Franca sem Suframa: revenda na c7 e clínica na c10, sem misturar', comPython, async () => {
+  const cli = (A1_COD, mais) => ({ A1_COD, A1_LOJA: '01', A1_NOME: 'CLIENTE ' + A1_COD, A1_PESSOA: 'J', A1_CGC: '', A1_EST: 'AM', A1_COD_MUN: '02603', A1_CONTRIB: '2', A1_INSCR: '', A1_TIPO: 'F', A1_SUFRAMA: '', A1_PAIS: '105', A1_MSBLQL: '2', ...mais });
+  const SA1 = [
+    cli('000001', { A1_TIPO: 'R', A1_CONTRIB: '1', A1_INSCR: '123456789' }),
+    cli('000002'),
+    cli('000003', { A1_COD_MUN: '03536' }),   // Presidente Figueiredo
+    cli('000004', { A1_TIPO: 'R', A1_CONTRIB: '1', A1_INSCR: '123456789', A1_SUFRAMA: '200000000' }),
+    cli('000005', { A1_EST: 'SP', A1_COD_MUN: '05500' })
+  ];
+  const s = await VF.iniciarCarga(appFalso({ SA1 }), {}).fim;
+  assert.equal(s.ok, true, s.erro);
+  const v = (id) => VF.lerRetrato().verificacoes.find((x) => x.id === id);
+  const nomes = (id) => v(id).linhas.map((l) => l.c[1]).sort();
+  assert.deepEqual(nomes('c7'), ['CLIENTE 000001']);
+  assert.deepEqual(nomes('c10'), ['CLIENTE 000002', 'CLIENTE 000003']);
 });
 
 // A intranet não tem a planilha de correção do Validador do Diego. Se falhar depois de copiar uma versão nova, ver o LEIAME.

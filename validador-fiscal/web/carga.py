@@ -457,9 +457,11 @@ TAB_PERFIS = ('F20', 'F21', 'F23', 'F24', 'F25', 'F26', 'CIO', 'CKJ', 'CKK')
 NCM_SAUDE = ('9018', '9019', '9021', '9022', '8419', '9402')
 INSUMO = ('MP', 'ME', 'EM', 'PI')
 # Zona Franca de Manaus e Areas de Livre Comercio: (UF, codigo do municipio na CC2) -> nome
-# Lista da NT 2025.002-RTC v1.61, regra UB66a-20 (conhecimento/regras.json, zfm_alc_municipios_ibge)
+# Lista da NT 2025.002-RTC v1.61, regra UB66a-20 (conhecimento/regras.json, zfm_alc_municipios_ibge), mais
+# Presidente Figueiredo, que esta na isencao de ICMS de hoje (Conv. ICMS 49/94, RICMS-SP Anexo I art. 84) e fora da NT
 ZONA_FRANCA = {('AM', '02603'): 'Manaus', ('AM', '01902'): 'Itacoatiara',
-               ('AM', '03569'): 'Rio Preto da Eva', ('AM', '04062'): 'Tabatinga', ('RO', '00106'): 'Guajará-Mirim',
+               ('AM', '03569'): 'Rio Preto da Eva', ('AM', '03536'): 'Presidente Figueiredo',
+               ('AM', '04062'): 'Tabatinga', ('RO', '00106'): 'Guajará-Mirim',
                ('RR', '00100'): 'Boa Vista', ('RR', '00159'): 'Bonfim', ('AP', '00303'): 'Macapá',
                ('AP', '00600'): 'Santana', ('AC', '00104'): 'Brasiléia', ('AC', '00252'): 'Epitaciolândia',
                ('AC', '00203'): 'Cruzeiro do Sul'}
@@ -1300,6 +1302,17 @@ def calcular(t, desde, agora):
     orgao = {ch_c(r) for r in cli_ativos if r['A1_PESSOA'] == 'J' and r['A1_EST'] != 'EX'
              and (r['A1_TPESSOA'] == 'EP' or parece_orgao_publico(r['A1_NOME']))}
     zfm = {ch_c(r) for r in cli_ativos if r['A1_PESSOA'] == 'J' and (r['A1_EST'], r['A1_COD_MUN']) in ZONA_FRANCA}
+    # Na Zona Franca o beneficio depende de para que o cliente compra (parecer de 30/12/2026, conhecimento/
+    # reforma-regras.md 8.4): revenda/industrializacao (revenda ou contribuinte do ICMS) tem isencao de ICMS com
+    # Suframa e internamento (Conv. ICM 65/88 e ICMS 134/19) e IBS/CBS zero em 2027 com Suframa (LC 214 art. 445);
+    # uso proprio (clinica, consultorio, escola: consumidor final nao contribuinte) nao tem isencao de ICMS, e a
+    # Suframa so passa a valer em 2027. O PIS/COFINS e zero pela Lei 10.996 art. 2 com ou sem Suframa.
+    zfm_rev = set()
+    for r in cli_ativos:
+        k = ch_c(r)
+        if k in zfm and (r['A1_TIPO'] == 'R' or r['A1_CONTRIB'] == '1'):
+            zfm_rev.add(k)
+    zfm_uso = zfm - zfm_rev
 
     def faltas_cli(r):
         cod = problema_codigo(r['A1_COD'], r['A1_LOJA'], ch_c(r) in rep_cli)
@@ -1318,8 +1331,8 @@ def calcular(t, desde, agora):
             f.append(('contrib', 'contribuinte em branco'))
         elif r['A1_CONTRIB'] == '1' and ie_vazia(r['A1_INSCR']):
             f.append(('ie', 'contribuinte sem inscrição estadual'))
-        if k in zfm and not r['A1_SUFRAMA']:
-            f.append(('suframa', 'Suframa vazia (Zona Franca)'))
+        if k in zfm_rev and not r['A1_SUFRAMA']:
+            f.append(('suframa', 'Suframa vazia (revenda ou contribuinte na Zona Franca)'))
         if k in orgao and not ente.get(k):
             f.append(('ente', 'ente governamental vazio'))
         if r['A1_TIPO'] == 'R' and r['A1_CONTRIB'] == '2':
@@ -1341,7 +1354,7 @@ def calcular(t, desde, agora):
                 'Clientes ativos com algum campo fiscal vazio ou inválido. No Brasil: CNPJ ou CPF (vazio, com dígito '
                 'errado ou trocado entre pessoa física e jurídica), município (vazio ou fora da tabela de '
                 'municípios), contribuinte do ICMS, inscrição estadual do contribuinte, tipo do cliente (revenda '
-                'não contribuinte, produtor rural sem inscrição), Suframa da pessoa jurídica na Zona Franca e nas '
+                'não contribuinte, produtor rural sem inscrição), Suframa da revenda ou contribuinte na Zona Franca e nas '
                 'Áreas de Livre Comércio (ou preenchida fora delas, ou sem a forma de cálculo do desconto) e ente '
                 'governamental do órgão público. No exterior: o país, o país do Banco Central e o tipo Exportação. '
                 'O CNPJ alfanumérico já é aceito.',
@@ -1420,28 +1433,61 @@ def calcular(t, desde, agora):
                 valor=True, valor_prefixo='vendas', extras=[{'tipo': 'x', 'rotulo': 'compraram em %d' % ano}],
                 ok_texto='todo cliente com nome de órgão público tem o ente governamental.'))
 
-    # c7: pessoa juridica na Zona Franca / Area de Livre Comercio sem Suframa
-    linhas = []
-    for r in cli_ativos:
-        k = ch_c(r)
-        if k in zfm and not r['A1_SUFRAMA']:
-            c = compra_cli.get(k)
-            linhas.append(L(k[0], [cod_loja(*k[1:]), r['A1_NOME'], '%s/%s' % (ZONA_FRANCA[(r['A1_EST'], r['A1_COD_MUN'])],
-                                                                    r['A1_EST']), 'vazia', c if c else None],
-                            n=c or 0, x=1 if k in comprou_cli else 0))
-    linhas.sort(key=lambda x: (-x['x'], -(x['c'][4] or 0), x['c'][0]))
-    vs.append(V('c7', 'cli', 'warn', 'Zona Franca sem inscrição Suframa', ['cliente', 'clientes'],
-                ['Cliente', 'Nome', 'Município', 'Suframa', 'Compras no ano'], ['t', 't', 't', 't', 'rs'], linhas,
-                'Clientes pessoa jurídica ativos em Manaus, Itacoatiara, Rio Preto da Eva ou numa Área de '
-                'Livre Comércio (Tabatinga, Guajará-Mirim, Boa Vista, Bonfim, Macapá, Santana, Brasiléia, '
-                'Epitaciolândia e Cruzeiro do Sul) sem a inscrição Suframa.',
-                'Sem a inscrição, a venda sai sem o benefício da Zona Franca: ICMS, PIS e COFINS cheios hoje, e o '
-                'IBS e a CBS cheios na reforma. Se o cliente tem inscrição ativa, a Gnatus recolheu imposto que não '
-                'devia.',
-                'Consultar o CNPJ na Suframa. Com inscrição ativa, preencher no cadastro; o Fiscal avalia recuperar o '
-                'imposto das vendas do ano. Sem inscrição, nada a fazer.', 'Cadastro de Clientes', sufixo=' ativos',
+    # c7: revenda ou contribuinte do ICMS na Zona Franca / Area de Livre Comercio sem Suframa
+    MUNICIPIOS_ZF = ('Manaus, Itacoatiara, Rio Preto da Eva, Presidente Figueiredo ou numa Área de Livre Comércio '
+                     '(Tabatinga, Guajará-Mirim, Boa Vista, Bonfim, Macapá, Santana, Brasiléia, Epitaciolândia e '
+                     'Cruzeiro do Sul)')
+
+    def linha_zf(r, k, com_ie):
+        c = compra_cli.get(k)
+        cels = [cod_loja(*k[1:]), r['A1_NOME'], '%s/%s' % (ZONA_FRANCA[(r['A1_EST'], r['A1_COD_MUN'])], r['A1_EST']),
+                TIPO_CLI.get(r['A1_TIPO'], r['A1_TIPO'] or 'vazio')]
+        if com_ie:
+            cels.append(r['A1_INSCR'] if r['A1_CONTRIB'] == '1' else 'não contribuinte')
+        cels.append(c if c else None)
+        return L(k[0], cels, n=c or 0, x=1 if k in comprou_cli else 0)
+
+    linhas = [linha_zf(r, ch_c(r), True) for r in cli_ativos if ch_c(r) in zfm_rev and not r['A1_SUFRAMA']]
+    linhas.sort(key=lambda x: (-x['x'], -(x['c'][5] or 0), x['c'][0]))
+    vs.append(V('c7', 'cli', 'warn', 'Revenda da Zona Franca sem inscrição Suframa', ['cliente', 'clientes'],
+                ['Cliente', 'Nome', 'Município', 'Tipo', 'Inscrição estadual', 'Compras no ano'],
+                ['t', 't', 't', 't', 't', 'rs'], linhas,
+                'Revendas e demais contribuintes do ICMS (pessoa jurídica com inscrição estadual) ativos em ' +
+                MUNICIPIOS_ZF + ' sem a inscrição Suframa no cadastro. Clínica e consumidor final ficam na '
+                'verificação ao lado, porque o benefício deles é outro.',
+                'Quem compra para revender ou industrializar na Zona Franca tem direito, com a inscrição Suframa e o '
+                'internamento da mercadoria, à isenção do ICMS com o desconto no preço e, a partir de 2027, ao IBS e à '
+                'CBS a alíquota zero. O PIS e a COFINS já são alíquota zero pela lei na venda para a Zona Franca, com '
+                'ou sem Suframa (nas Áreas de Livre Comércio, não para atacadista ou varejista do lucro real). Sem a '
+                'inscrição no cadastro, a Gnatus fatura como venda comum: ICMS de 7% e PIS/COFINS cheios. Se o cliente '
+                'tem a inscrição ativa, saiu imposto que não devia; se não tem, uma revenda sem Suframa na Zona Franca '
+                'é raro e vale conferir o tipo do cliente.',
+                'Consultar o CNPJ no cadastro da Suframa (Cadsuf). Com inscrição ativa: preencher a Suframa e a forma '
+                'de cálculo do desconto no cadastro, usar a TES da Zona Franca nas próximas vendas e o Fiscal avalia '
+                'recuperar o ICMS e o PIS/COFINS das vendas do ano. Sem inscrição: nada a corrigir na Suframa; conferir '
+                'se o cliente é mesmo revenda ou contribuinte, e o comercial avisa que em 2027 ele só compra sem IBS e '
+                'CBS com a inscrição.', 'Cadastro de Clientes', sufixo=' ativos',
                 valor=True, valor_prefixo='vendas', extras=[{'tipo': 'x', 'rotulo': 'compraram em %d' % ano}],
-                ok_texto='toda pessoa jurídica ativa da Zona Franca tem a inscrição Suframa.'))
+                ok_texto='toda revenda e todo contribuinte ativo da Zona Franca tem a inscrição Suframa.'))
+
+    # c10: clinica, consultorio, escola (consumidor final nao contribuinte) na Zona Franca sem Suframa
+    linhas = [linha_zf(r, ch_c(r), False) for r in cli_ativos if ch_c(r) in zfm_uso and not r['A1_SUFRAMA']]
+    linhas.sort(key=lambda x: (-x['x'], -(x['c'][4] or 0), x['c'][0]))
+    vs.append(V('c10', 'cli', 'info', 'Clínica ou consumidor final da Zona Franca sem Suframa', ['cliente', 'clientes'],
+                ['Cliente', 'Nome', 'Município', 'Tipo', 'Compras no ano'], ['t', 't', 't', 't', 'rs'], linhas,
+                'Pessoas jurídicas de ' + MUNICIPIOS_ZF + ' que compram para uso próprio (clínica, consultório, '
+                'hospital, escola: consumidor final, não contribuinte do ICMS) sem inscrição Suframa no cadastro.',
+                'Para uso próprio não há isenção de ICMS na Zona Franca: a venda sai certa com ICMS de 7% e o DIFAL pago '
+                'pela Gnatus, com ou sem Suframa. Suframa vazia aqui não é erro de cadastro. Hoje a inscrição não muda '
+                'o imposto: o PIS e a COFINS já são alíquota zero pela lei na venda para consumo na Zona Franca, com ou '
+                'sem Suframa (a Gnatus destaca os dois nessas vendas: tema para o Fiscal). A partir de 2027 a inscrição '
+                'passa a valer: o IBS e a CBS ficam a zero só para o cliente com Suframa, e a clínica pode se '
+                'inscrever mesmo sem inscrição estadual.',
+                'Nada a corrigir no cadastro. Se o cliente informar a inscrição Suframa, preencher e passar a vender com '
+                'o benefício. Vale avisar o comercial: em 2027 a clínica com inscrição compra sem IBS e CBS, e a sem '
+                'inscrição paga os dois por inteiro.', 'Cadastro de Clientes', sufixo=' ativos',
+                valor=True, valor_prefixo='vendas', extras=[{'tipo': 'x', 'rotulo': 'compraram em %d' % ano}],
+                ok_texto='toda clínica e todo consumidor final da Zona Franca tem a inscrição Suframa.'))
 
     linhas = ordena_valor([linha_cli(r, 'em branco') for r in cli_ativos if not r['A1_CONTRIB']])
     vs.append(V('c3', 'cli', 'warn', 'Contribuinte do ICMS em branco', ['cliente', 'clientes'],
@@ -1479,7 +1525,7 @@ def calcular(t, desde, agora):
     # visao Cadastros: clientes
     contrib_cli = [r for r in nac_cli if r['A1_CONTRIB'] == '1']
     zfm_cli = [r for r in cli_ativos if ch_c(r) in zfm]
-    suf_cli = [r for r in cli_ativos if ch_c(r) in zfm or r['A1_SUFRAMA']]
+    suf_cli = [r for r in cli_ativos if ch_c(r) in zfm_rev or r['A1_SUFRAMA']]
     org_cli = [r for r in cli_ativos if ch_c(r) in orgao]
     ex_cli = [r for r in cli_ativos if r['A1_EST'] == 'EX']
     cad['cli'] = {
@@ -1503,9 +1549,10 @@ def calcular(t, desde, agora):
                       falta_c, comprou_cli),
             campo_cad('ie', 'Inscrição estadual', 'Contribuinte sem inscrição costuma ser consumidor final cadastrado '
                       'errado. Conta só os contribuintes.', contrib_cli, ch_c, falta_c, comprou_cli),
-            campo_cad('suframa', 'Suframa', 'Benefício da Zona Franca e das Áreas de Livre Comércio. Conta a pessoa '
-                      'jurídica nesses municípios e quem tem Suframa preenchida fora deles ou sem a forma de cálculo '
-                      'do desconto.', suf_cli, ch_c, falta_c, comprou_cli, medida='em ordem'),
+            campo_cad('suframa', 'Suframa', 'Benefício da Zona Franca e das Áreas de Livre Comércio. Conta a revenda '
+                      'e o contribuinte do ICMS nesses municípios (clínica e consumidor final não precisam da '
+                      'inscrição) e quem tem Suframa preenchida fora deles ou sem a forma de cálculo do desconto.',
+                      suf_cli, ch_c, falta_c, comprou_cli, medida='em ordem'),
             campo_cad('ente', 'Ente governamental', 'Venda a órgão público tem tratamento próprio na reforma. Conta '
                       'só os clientes com nome de órgão público.', org_cli, ch_c, falta_c, comprou_cli),
             campo_cad('pais', 'País (exterior)', 'O país e o país do Banco Central vão na nota de exportação.',

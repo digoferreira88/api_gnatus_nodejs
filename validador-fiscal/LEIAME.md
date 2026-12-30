@@ -2,7 +2,7 @@
 
 | Arquivo | De quem é |
 |---|---|
-| `web/carga.py` | Diego (versão de 29/12/2026), com os ajustes de texto abaixo. |
+| `web/carga.py` | Diego (versão de 30/12/2026), com os ajustes de texto abaixo. |
 | `conhecimento/regras.json` | Diego. Não editar aqui. |
 | `ponte.py` | Intranet. Liga a `carga.py` ao `services/validadorFiscal.js`. |
 
